@@ -1,0 +1,48 @@
+name: Solver tests and browser package
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Prepare Rust toolchain
+        run: |
+          rustup default stable
+          rustup component add rustfmt clippy
+          rustup target add wasm32-unknown-unknown
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --locked --all-targets --release -- -D warnings
+      - name: Native numerical and CLI tests
+        run: cargo test --workspace --locked --release
+      - name: Install the wasm-bindgen CLI matching Cargo.lock
+        run: |
+          version=0.2.126
+          archive="wasm-bindgen-$version-x86_64-unknown-linux-musl"
+          curl -fsSL --retry 3 "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/$version/$archive.tar.gz" -o "$RUNNER_TEMP/bindgen.tar.gz"
+          echo "064948d58e2d6c0a745216477a639ba696216d6309aaa902939d1b865b1d869d  $RUNNER_TEMP/bindgen.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/bindgen.tar.gz" -C "$RUNNER_TEMP" "$archive/wasm-bindgen"
+          echo "$RUNNER_TEMP/$archive" >> "$GITHUB_PATH"
+      - name: Build the browser package
+        run: scripts/build-wasm.sh
+      - name: Compare WebAssembly with native results
+        run: node --test tests/wasm.mjs
+      - name: Load and solve in headless Chrome
+        run: scripts/test-browser.sh
+      - uses: actions/upload-artifact@v6
+        with:
+          name: boundary-element-solver-web
+          path: pkg/
+          if-no-files-found: error

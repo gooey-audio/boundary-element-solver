@@ -1,0 +1,11 @@
+{
+  "mesh": {
+    "vertices": [[0,0,0.1], [0.1,0,0], [0,0.1,0], [0,0,-0.1]],
+    "triangles": [[0,1,2], [3,2,1]],
+    "tags": [1,1]
+  },
+  "velocities": { "1": [1,0] },
+  "observation_points": [[0,0,2]],
+  "frequencies": [500,1000],
+  "options": { "symmetry": "XY" }
+}

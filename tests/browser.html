@@ -1,0 +1,22 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>WebAssembly smoke test</title>
+<body>Loading
+<script type="module">
+  import init, { Solver } from "../pkg/boundary_element_solver.js";
+
+  await init();
+  const input = await (await fetch("../examples/octahedron.json")).text();
+  const solver = new Solver(input);
+  try {
+    const result = JSON.parse(solver.solve(500));
+    const [real, imaginary] = result.pressure_at_points[0];
+    // Complex pressure from the native CLI on this two-panel symmetry cut.
+    if (solver.unknowns !== 2 || !(Math.hypot(real + 4.981099075, imaginary - 7.299292760) < 1e-7)) {
+      throw new Error("Unexpected 500 Hz field");
+    }
+    document.body.textContent = "PASS";
+  } finally {
+    solver.free();
+  }
+</script>
