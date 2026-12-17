@@ -247,6 +247,18 @@ The kernel's `e^{-ikr}` uses an inlined Cody–Waite / fdlibm `sin_cos`. Its
 error is ≤ 1e-13 for `kr < 2e4` (test `fast_sin_cos_accuracy`), and it falls
 back to libm beyond `1e5`.
 
+**Fully driven surfaces.** When every excitation drives every panel and
+X parity is off, each collocation row evaluates `V`, `K`, `K'` and `W`
+together. Each pair contributes to one matrix entry and all right-hand
+sides. The worker accumulates a row in f64 before writing to the
+column-major LU buffers, preserving the image and source order. Image
+symmetry (`X` or `XY`) is supported. Sparse drives and parity blocks
+retain separate passes.
+
+For fused solves, `timings.assembly_s` covers both operations and
+`timings.rhs_s` is zero. Compare their sum per trial for single drives.
+For multiple drives, count shared assembly once per frequency.
+
 **Concurrent frequencies.** At a few hundred to a couple of thousand unknowns,
 a single frequency cannot keep all cores busy: the LU and the many small
 near-field tasks scale poorly. `solve_sweep` therefore solves frequencies
@@ -365,6 +377,9 @@ crosses a fictitious CBIE resonance near 1650 Hz:
 ## 4. Benchmarks
 
 ### 4a. Synthetic bodies, single frequency
+
+These historical timings predate fused assembly. See the
+[experiment log](benchmarks/FINDINGS.md) for paired measurements.
 
 Measured per frequency (`solve_frequency`, no concurrency), at 1000 Hz, with
 100 field points. The VM has 8 vCPUs,
