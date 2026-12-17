@@ -324,12 +324,107 @@ pressure within 1e-10 relative tolerance with a 1e-12 magnitude floor.
 Future work should measure batches larger than two before changing the
 batch limit.
 
+## 2026-12-17 · Static corrections for driven sources
+
+**Hypothesis.** Most preparation time goes into static K′ corrections.
+A silent source has zero weight on the RHS, so we should be able to skip
+its corrections until an explicit drive needs them.
+
+**Setup profile.** We added `PreparedProblem::setup_timings()` and
+`bench setup` before changing the algorithm. On the [baseline](setup/setup-before.csv)
+at `75019a2`, static corrections accounted for over 99% of median setup
+time on every case. The near-pair scan is still quadratic. The new code
+preserves the order of images and sources, computes values for driven
+panels and saves a thread-safe `OnceLock` for each near pair on sparse
+meshes. A later drive can pay a one-time cost in RHS assembly, or in
+fused assembly if fully driven. Burton–Miller disabled means no table.
+
+**First attempt.** Using a cache on every mesh (`fcac6cd`) made setup
+slower for [fully driven spheres](setup/initial-cache.csv). Nine-trial
+checks showed +9.3% at [980 panels](setup/initial-sphere980.csv) and
++6.4% at 2,000 panels ([before](setup/initial-dense-before.csv),
+[after](setup/initial-dense-after.csv)). The final build `72ca6b4`
+retains eager rows for fully driven defaults. On this x86-64 build,
+the eager entries use 16 bytes per near pair and cached entries use 24.
+
+**Method.** Locked release builds, rustc 1.100.1, no extra flags, one
+Linux VM with two Xeon Platinum 8259CL vCPUs and two Rayon workers.
+An unrelated workload started between the initial runs.
+[Candidate setup](setup/setup-after.csv) and [separate run timings](setup/separate-runs.md)
+show the effects of comparing different load conditions. We repeated
+the measurements with each pair close together in time. These are
+shared-machine timings and can still include contention.
+
+**Paired preparation times.** For each case we ran three pairs of
+`bench setup --case CASE --threads 2 --trials 1` with the two saved
+executables in AB, BA, AB order (A is baseline). Each invocation has
+one excluded warm-up and one measured trial. The [raw pairs](setup/setup-pairs.csv)
+include warm-ups as trial 0. The table shows independent medians in ms
+and the setup range. `wave` and `sweep` prepare the same mesh.
+
+| Case | Validation before | Geometry before | K′ before | K′ after | Setup before | Setup after | Change |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| wave | 0.29 | 0.18 | 187.14 | 11.54 | 187.6 [185.5, 190.8] | 12.0 [11.5, 13.1] | -93.6% |
+| sweep | 0.31 | 0.18 | 194.92 | 13.61 | 195.4 [183.3, 206.6] | 14.1 [12.4, 20.5] | -92.8% |
+| sphere980 | 0.49 | 0.31 | 194.10 | 179.72 | 194.9 [174.1, 241.4] | 180.8 [178.3, 195.2] | -7.3% |
+| sphere2000 | 1.15 | 0.65 | 400.17 | 407.09 | 402.0 [394.9, 406.0] | 412.4 [409.1, 432.6] | +2.6% |
+| disc1904 | 1.04 | 0.56 | 785.95 | 109.11 | 787.6 [750.9, 936.6] | 110.9 [110.1, 118.7] | -85.9% |
+| disc4000 | 2.14 | 1.03 | 1678.18 | 251.73 | 1681.3 [1655.5, 1721.4] | 255.2 [243.8, 303.6] | -84.8% |
+| disc4000f32 | 2.19 | 1.02 | 1650.35 | 299.07 | 1653.7 [1522.9, 1765.9] | 302.3 [247.6, 354.3] | -81.7% |
+| bare | 0.17 | 0.13 | 165.07 | 27.78 | 165.4 [164.8, 170.0] | 28.1 [26.0, 28.6] | -83.0% |
+| baffle12 | 0.31 | 0.22 | 422.73 | 41.39 | 423.3 [366.8, 428.2] | 42.0 [39.7, 54.8] | -90.1% |
+| tritonia-s | 0.37 | 0.27 | 432.42 | 43.75 | 433.0 [388.8, 441.3] | 44.4 [42.4, 44.7] | -89.8% |
+| a520g2-proxy | 0.69 | 0.44 | 1163.54 | 60.34 | 1164.9 [1117.6, 1197.7] | 61.4 [59.0, 65.4] | -94.7% |
+
+The nine-trial setup checks, candidate first, gave +0.9% for
+[980 panels](setup/sphere980-repeat.csv) and −3.4% for 2,000 panels
+([before](setup/dense-before.csv), [after](setup/dense-after.csv)).
+Both ranges overlapped. Fully driven meshes show no consistent gain.
+The partial drives saved 82–95% of setup time in the paired runs.
+
+**Setup plus solve.** We also ran three pairs of the standard Rust
+`bench record` command with the same flags, in BA, AB, BA order. We
+checked each pair with `bench compare`, matched the saved binary hashes
+and kept [the trial rows](setup/solve-pairs.csv). The figures below add
+setup once per trial to the first solve or the whole serial frequency
+list, then take the median in ms [min, max]. All use the default drive.
+
+| Trials | Case | Includes | Before | After | Change |
+|---:|---|---|---:|---:|---:|
+| 3 | disc1904 | Setup + 1 kHz | 1679.4 [1536.8, 1756.6] | 925.0 [915.5, 1433.2] | -44.9% |
+| 3 | tritonia-s | Setup + 1 kHz | 740.8 [712.6, 778.9] | 365.7 [352.2, 419.1] | -50.6% |
+| 3 | tritonia-s | Setup + all 3 frequencies | 1715.5 [1687.6, 1797.8] | 1374.0 [1366.7, 1400.6] | -19.9% |
+| 3 | sphere980 | Setup + 1 kHz | 354.8 [334.7, 386.2] | 368.6 [343.5, 369.8] | +3.9% |
+
+| Case | Solve only, before | Solve only, after | Change |
+|---|---:|---:|---:|
+| disc1904 | 783.5 [774.8, 899.8] | 824.6 [815.2, 1326.4] | +5.3% |
+| tritonia-s | 1303.1 [1297.3, 1341.6] | 1323.3 [1317.0, 1355.6] | +1.5% |
+| sphere980 | 174.1 [166.8, 183.2] | 174.4 [173.3, 176.5] | +0.2% |
+
+The savings are concentrated in setup. The solve-only medians rose
+by 0.2–5.3% with overlapping ranges. The 1,904-panel candidate had a
+1.326 s outlier. On the 980-panel sphere, setup plus solve took 3.9%
+longer in this sample. Do not extrapolate single-use savings to a long
+sweep with one preparation, or to drives that activate many new panels.
+
+**Verification.** All 56 release workspace tests passed with unchanged
+numerical references and tolerances. A new regression test checks
+previously silent sources, complex drives, a zero coupling ramp and
+concurrent frequency solves against fully prepared surface pressures.
+The rebuilt WebAssembly package passed three Node tests and a browser
+smoke test over loopback HTTP. No WebAssembly speed claim is implied.
+
+**Next.** Measure the cost of repeatedly changing the active source set,
+including the first coupled solve, and the memory used by the near-pair
+table on larger meshes.
+
 ## Experiments to run
 
 1. Measure the cost of batching short rules and evaluate ARM and WebAssembly separately.
 2. Recheck the sparse sweep on a second host and measure dense multi-drive assembly.
 3. Measure larger drive batches before changing the CLI batch size.
-4. Separate validation, geometry and static correction costs during preparation.
+4. Measure first-use cost and memory when the set of active sources changes.
 
 ## Entry template
 
