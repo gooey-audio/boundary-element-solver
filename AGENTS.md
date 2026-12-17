@@ -59,3 +59,9 @@ dependencies under `[dev-dependencies]` and exercise them with Cargo tests.
    `target/` before cleaning. Repeat close comparisons in reverse order.
    Keep simulations, hardware measurements and extrapolations distinct.
    Keep the A520G2 approximation explicitly labelled as a proxy.
+
+For the CLI comparison of separate versus shared factorizations, save
+both release `horn-bem` binaries. Use the [LU experiment](benchmarks/FINDINGS.md#2026-12-17--sharing-lu-across-cli-drives)
+and `bench lu --help`. This comparison expects a separate-solve baseline
+and a shared-solve candidate. The standard single-drive suite does not
+exercise repeated velocity rows.
