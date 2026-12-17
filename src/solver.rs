@@ -9,6 +9,19 @@ use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap};
 use web_time::Instant;
 
+/// Wall-clock seconds spent preparing a problem, independent of frequency.
+#[derive(Clone, Copy, Debug)]
+pub struct SetupTimings {
+    /// Options, mesh and boundary-data checks, including velocity mapping.
+    pub validation_s: f64,
+    /// Element geometry, quadrature nodes, reflections and reference radius.
+    pub geometry_s: f64,
+    /// Building the static adjoint double-layer correction table.
+    pub corrections_s: f64,
+    /// Entire preparation, including remaining allocations.
+    pub total_s: f64,
+}
+
 /// A validated problem with all frequency-independent geometry precomputed
 /// (element centroids, normals, areas, diameters, quadrature points,
 /// reflection set). Reuse it for every frequency of a sweep.
@@ -30,7 +43,7 @@ pub struct PreparedProblem {
     kp_correction: Vec<Vec<(u32, u8, f64)>>,
     /// Reference radius `R` for the coupling ramp.
     reference_radius: f64,
-    setup_s: f64,
+    setup: SetupTimings,
     x_parity: bool,
 }
 
@@ -89,6 +102,8 @@ impl PreparedProblem {
                 )));
             }
         }
+        let validation_s = t0.elapsed().as_secs_f64();
+        let t = Instant::now();
         let elements: Vec<Element> = mesh
             .triangles
             .par_iter()
@@ -97,15 +112,18 @@ impl PreparedProblem {
         let centroids: Vec<V3> = elements.iter().map(|e| e.c).collect();
         let normals: Vec<V3> = elements.iter().map(|e| e.n).collect();
         let reflections = options.symmetry.reflections();
+        let reference_radius = match options.reference_radius {
+            Some(r) => r,
+            None => full_body_radius(&mesh, options.symmetry),
+        };
+        let geometry_s = t.elapsed().as_secs_f64();
+        let t = Instant::now();
         let kp_correction = if options.quadrature.kp_element_average {
             kp_corrections(&elements, &reflections, &options.quadrature)
         } else {
             vec![Vec::new(); elements.len()]
         };
-        let reference_radius = match options.reference_radius {
-            Some(r) => r,
-            None => full_body_radius(&mesh, options.symmetry),
-        };
+        let corrections_s = t.elapsed().as_secs_f64();
         Ok(Self {
             reference_radius,
             tags: mesh.tags.clone(),
@@ -120,7 +138,12 @@ impl PreparedProblem {
             kp_correction,
             options,
             x_parity: false,
-            setup_s: t0.elapsed().as_secs_f64(),
+            setup: SetupTimings {
+                validation_s,
+                geometry_s,
+                corrections_s,
+                total_s: t0.elapsed().as_secs_f64(),
+            },
         })
     }
 
@@ -206,13 +229,17 @@ impl PreparedProblem {
     pub fn observation_points(&self) -> &[[f64; 3]] {
         &self.observation_points
     }
-    /// Seconds spent in validation and geometry preprocessing.
     /// Reference radius `R` used by the Burton–Miller coupling ramp.
     pub fn reference_radius(&self) -> f64 {
         self.reference_radius
     }
+    /// Seconds spent preparing the problem.
     pub fn setup_seconds(&self) -> f64 {
-        self.setup_s
+        self.setup.total_s
+    }
+    /// Breakdown of construction time, excluding frequency solves.
+    pub fn setup_timings(&self) -> SetupTimings {
+        self.setup
     }
 }
 
