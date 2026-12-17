@@ -11,7 +11,7 @@
 //! stderr and the exit code is 1 (2 for usage errors).
 
 use boundary_element_solver::io::JsonInput;
-use boundary_element_solver::{solve_frequency_with_velocities, solve_sweep, PreparedProblem};
+use boundary_element_solver::{solve_frequency_multi, solve_sweep, PreparedProblem};
 use serde::Serialize;
 use std::io::{Read, Write};
 
@@ -115,9 +115,18 @@ fn main() {
     };
     let res: Result<(), boundary_element_solver::BemError> =
         if let Some(rows) = frequency_velocities {
-            frequencies.iter().zip(rows).try_for_each(|(&f, v)| {
-                let result = solve_frequency_with_velocities(&prep, f, &v)?;
-                emit(&result);
+            // Share assembly and LU for adjacent drives at exactly the same
+            // frequency. Bound temporary RHS and field storage for long runs.
+            const MAX_BATCH: usize = 16;
+            let mut offset = 0;
+            frequencies.chunk_by(|a, b| a == b).try_for_each(|group| {
+                let end = offset + group.len();
+                for drives in rows[offset..end].chunks(MAX_BATCH) {
+                    for result in solve_frequency_multi(&prep, group[0], drives)? {
+                        emit(&result);
+                    }
+                }
+                offset = end;
                 Ok(())
             })
         } else {

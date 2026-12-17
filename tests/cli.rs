@@ -137,6 +137,32 @@ fn cli_frequency_velocities_preserve_complex_phase_and_validate_shape() {
             < 1e-10
     );
     assert!(results[2].pressure_at_points[0].norm() < 1e-20);
+    for r in &results[1..] {
+        assert_eq!(r.timings.lu_s, results[0].timings.lu_s);
+        assert_eq!(r.timings.total_s, results[0].timings.total_s);
+    }
+
+    // Cross a batch boundary, then separate the original frequency by
+    // one representable step. Never reorder rows or round frequencies.
+    let mut hz = vec![500.0_f64; 17];
+    hz.extend([500.0_f64.next_up(), 500.0]);
+    input["frequencies"] = serde_json::json!(hz);
+    input["element_velocities_by_frequency"] = serde_json::json!((1..=hz.len())
+        .map(|i| vec![[i as f64, 0.0]; n])
+        .collect::<Vec<_>>());
+    let out = run(&input);
+    assert!(out.status.success());
+    let rows: Vec<boundary_element_solver::FrequencyResult> =
+        serde_json::Deserializer::from_slice(&out.stdout)
+            .into_iter()
+            .collect::<Result<_, _>>()
+            .unwrap();
+    assert_eq!(rows.len(), hz.len());
+    for (i, r) in rows.iter().enumerate() {
+        assert_eq!(r.frequency_hz, hz[i]);
+        assert!((r.pressure_at_points[0] / p - (i + 1) as f64).norm() < 1e-9);
+    }
+    input["frequencies"] = serde_json::json!([500.0, 500.0, 500.0]);
 
     input["element_velocities_by_frequency"] = serde_json::json!([[[1.0, 0.0]]]);
     let bad = run(&input);

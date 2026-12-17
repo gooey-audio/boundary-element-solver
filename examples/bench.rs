@@ -10,6 +10,8 @@
 
 #[path = "bench/capture.rs"]
 mod capture;
+#[path = "bench/lu.rs"]
+mod lu;
 use std::{num::NonZeroUsize, path::PathBuf};
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -201,6 +203,17 @@ enum Command {
         #[arg(long, default_value = "3")]
         trials: NonZeroUsize,
     },
+    /// Compare separate and shared LU using two horn-bem builds.
+    Lu {
+        before: PathBuf,
+        after: PathBuf,
+        #[arg(long,value_parser=clap::builder::PossibleValuesParser::new(lu::CASES))]
+        case: String,
+        #[arg(long, default_value = "2")]
+        threads: NonZeroUsize,
+        #[arg(long, default_value = "3")]
+        trials: NonZeroUsize,
+    },
     /// Compare matching JSON captures as a Markdown table.
     Compare { before: PathBuf, after: PathBuf },
 }
@@ -228,6 +241,15 @@ fn main() -> Result<()> {
             trials,
         }) => {
             return capture::record(&path, case.as_deref(), threads.get(), trials.get());
+        }
+        Some(Command::Lu {
+            before,
+            after,
+            case,
+            threads,
+            trials,
+        }) => {
+            return lu::compare(&before, &after, &case, threads.get(), trials.get());
         }
         Some(Command::Compare { before, after }) => return capture::compare(&before, &after),
     };
