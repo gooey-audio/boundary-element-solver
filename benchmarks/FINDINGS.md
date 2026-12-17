@@ -232,11 +232,103 @@ Chrome used loopback HTTP due to its local file restrictions. The timings
 are for single excitations on one native CPU. Multi-drive and WebAssembly
 speed remain unmeasured.
 
+## 2026-12-17 · Sharing LU across CLI drives
+
+**Question.** How much of the cost of two independent drives at 1 kHz
+can be saved by sharing the matrix and LU? Increasing the worker count
+and reducing the number of factorizations are separate decisions.
+
+**Change.** The library already provides `solve_frequency_multi`. The
+native CLI now uses it for adjacent entries of `element_velocities_by_frequency`
+at exactly the same frequency. Up to 16 drives share a batch to limit
+temporary RHS and output memory. Frequencies stay in input order, including
+repeated frequencies after an intervening value. Every row repeats its
+batch's assembly, LU and total times. The numerical LU algorithm and
+single-drive library path are unchanged.
+
+**Method.** Compare the CLI at `8932533` and `83bd5d6` on a two-vCPU
+Xeon Platinum 8259CL Linux VM, rustc 1.100.1, locked release builds,
+no extra compiler flags. The [Rust benchmark](../examples/bench/lu.rs)
+splits the active panels in mesh order across two disjoint drives and
+uses the same request for both processes. This keeps the sparse assembly
+path in both versions, including on the sphere. Use one warm-up per
+build and three measured pairs, alternating launch order. The runner
+checks all 100 complex field pressures per drive. It counts both baseline
+solves and the shared candidate solve once. CLI wall time includes startup,
+JSON, setup and output. [Raw timings](lu/drives.csv) include warm-ups as
+trial 0. The paired runs were taken after another CPU-intensive job ended.
+
+**Reproduce.** Save the two CLI binaries to different paths and run the
+candidate benchmark against both. Use an unused directory under `target`.
+
+```sh
+run=target/benchmarks/lu-replay
+mkdir -p "$run"
+# On the baseline revision
+cargo build --release --locked --bin horn-bem
+cp target/release/horn-bem "$run/before"
+# On the candidate revision
+cargo build --release --locked --bin horn-bem --example bench
+cp target/release/horn-bem "$run/after"
+for body in sphere980 disc1904 disc4000; do
+  for workers in 2 1; do
+    if [ "$body" = disc4000 ] && [ "$workers" = 1 ]; then continue; fi
+    target/release/examples/bench lu "$run/before" "$run/after" \
+      --case "$body" --threads "$workers" > "$run/$body-$workers.csv"
+  done
+done
+```
+
+**Results.** Median ms [min, max] for both drives together. The last
+column shows the time change for that phase.
+
+| Case | Workers | Phase | Separate | Shared | Change |
+|---|---:|---|---:|---:|---:|
+| sphere980 | 1 | LU | 116 [111, 133] | 62 [59, 85] | -46.8% |
+| sphere980 | 1 | Solve | 784 [745, 837] | 522 [482, 593] | -33.4% |
+| sphere980 | 1 | CLI wall | 1158 [1090, 1193] | 907 [838, 1000] | -21.7% |
+| sphere980 | 2 | LU | 77 [75, 77] | 40 [38, 42] | -48.3% |
+| sphere980 | 2 | Solve | 416 [410, 437] | 265 [257, 270] | -36.4% |
+| sphere980 | 2 | CLI wall | 625 [615, 628] | 451 [434, 460] | -27.8% |
+| disc1904 | 1 | LU | 846 [764, 880] | 456 [453, 804] | -46.1% |
+| disc1904 | 1 | Solve | 3137 [2945, 3194] | 1627 [1513, 2495] | -48.2% |
+| disc1904 | 1 | CLI wall | 4694 [4430, 4887] | 3186 [3067, 4663] | -32.1% |
+| disc1904 | 2 | LU | 430 [422, 454] | 219 [215, 264] | -49.1% |
+| disc1904 | 2 | Solve | 1463 [1444, 1552] | 794 [742, 804] | -45.7% |
+| disc1904 | 2 | CLI wall | 2188 [2174, 2402] | 1499 [1447, 1583] | -31.5% |
+| disc4000 | 2 | LU | 3915 [3851, 4023] | 2021 [1948, 2092] | -48.4% |
+| disc4000 | 2 | Solve | 7666 [7462, 7670] | 3900 [3822, 3912] | -49.1% |
+| disc4000 | 2 | CLI wall | 9366 [9306, 9408] | 5421 [5398, 5564] | -42.1% |
+
+The CLI saved one assembly and one factorization for each pair. This
+does not speed up an individual LU. With two workers, the 1,904-panel
+case spent 430 → 219 ms in LU and 2.188 → 1.499 s in the CLI.
+On 4,000 panels, LU fell from 3.915 to 2.021 s and wall time from
+9.366 to 5.421 s on repeat. The
+[ordinary single-drive control](lu/control.md) changed by −1.4% with
+overlapping ranges. The [baseline](lu/before.json) and
+[candidate](lu/after.json) control captures anonymize the hostname.
+
+**Limitations.** The [initial 4,000-panel run](lu/contended.csv) overlapped
+other CPU-intensive work. One trial even spent longer in one factorization
+than the baseline spent in two. The table uses a repeat of that pair.
+We stopped the one-worker run at this size during warm-up, so only the
+two smaller meshes support a worker-count comparison. Wall times depend
+on VM load. These synthetic, alternating-panel drives exercise matrix
+reuse and do not describe a physical source.
+
+**Verification.** All 55 workspace tests passed in release, including
+CLI checks for order, complex phase, silent drives, batch boundaries and
+adjacent floating-point frequencies. The paired runner checked output
+pressure within 1e-10 relative tolerance with a 1e-12 magnitude floor.
+Future work should measure batches larger than two before changing the
+batch limit.
+
 ## Experiments to run
 
 1. Measure the cost of batching short rules and evaluate ARM and WebAssembly separately.
 2. Recheck the sparse sweep on a second host and measure dense multi-drive assembly.
-3. Measure LU across problem sizes, worker counts and shared factorizations.
+3. Measure larger drive batches before changing the CLI batch size.
 4. Separate validation, geometry and static correction costs during preparation.
 
 ## Entry template
