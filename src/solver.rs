@@ -39,7 +39,7 @@ pub struct PreparedProblem {
     options: SolveOptions,
     reflections: Vec<V3>,
     /// Near pairs in image and source order for each collocation row.
-    kp_correction: Vec<Vec<KpCorrection>>,
+    kp_correction: KpTable,
     /// Reference radius `R` for the coupling ramp.
     reference_radius: f64,
     setup: SetupTimings,
@@ -125,7 +125,7 @@ impl PreparedProblem {
                 &element_velocity,
             )
         } else {
-            vec![Vec::new(); elements.len()]
+            KpTable::Disabled
         };
         let corrections_s = t.elapsed().as_secs_f64();
         Ok(Self {
@@ -285,6 +285,15 @@ fn full_body_radius(mesh: &BemMesh, sym: Symmetry) -> f64 {
     0.5 * norm(sub(hi, lo))
 }
 
+/// Fully driven meshes need every value immediately. Keep their compact
+/// rows free of synchronization and per-entry state.
+#[derive(Clone, Debug)]
+enum KpTable {
+    Disabled,
+    Ready(Vec<Vec<(u32, f64)>>),
+    Cached(Vec<Vec<KpCorrection>>),
+}
+
 /// Static Δ = avg_{e_i} K'₀_j − K'₀_j(x_i) for one source and target image.
 /// Concurrent frequencies can activate the same initially silent source.
 #[derive(Clone, Debug)]
@@ -294,14 +303,28 @@ struct KpCorrection {
     delta: OnceLock<f64>,
 }
 
-fn kp_delta(target: &Element, source: &Element, refl: V3, q: &QuadratureOptions) -> f64 {
-    let t = target_triangle(target, refl);
-    let avg = averaged_kp_static(&t, source, q.near_ratio, q.kp_average_depth);
-    let x = mul(target.c, refl);
-    let nx = mul(target.n, refl);
-    avg - integrate_element::<MODE_RHS>(source, x, nx, 0.0, q, &[])
-        .kp
-        .re
+struct KpTarget {
+    triangle: [V3; 3],
+    x: V3,
+    nx: V3,
+}
+
+impl KpTarget {
+    fn new(target: &Element, refl: V3) -> Self {
+        Self {
+            triangle: target_triangle(target, refl),
+            x: mul(target.c, refl),
+            nx: mul(target.n, refl),
+        }
+    }
+
+    fn delta(&self, source: &Element, q: &QuadratureOptions) -> f64 {
+        let avg = averaged_kp_static(&self.triangle, source, q.near_ratio, q.kp_average_depth);
+        let col = integrate_element::<MODE_RHS>(source, self.x, self.nx, 0.0, q, &[])
+            .kp
+            .re;
+        avg - col
+    }
 }
 
 /// Prepare corrections for the default drive. Keep the near-pair indices
@@ -311,31 +334,46 @@ fn kp_corrections(
     reflections: &[V3],
     q: &QuadratureOptions,
     velocities: &[C],
-) -> Vec<Vec<KpCorrection>> {
+) -> KpTable {
+    if !velocities.contains(&C::default()) {
+        return KpTable::Ready(kp_rows(elements, reflections, q, |j, _, target| {
+            (j as u32, target.delta(&elements[j], q))
+        }));
+    }
+    KpTable::Cached(kp_rows(elements, reflections, q, |j, ri, target| {
+        KpCorrection {
+            source: j as u32,
+            image: ri as u8,
+            delta: if velocities[j] == C::default() {
+                OnceLock::new()
+            } else {
+                OnceLock::from(target.delta(&elements[j], q))
+            },
+        }
+    }))
+}
+
+fn kp_rows<T: Send>(
+    elements: &[Element],
+    reflections: &[V3],
+    q: &QuadratureOptions,
+    entry: impl Fn(usize, usize, &KpTarget) -> T + Sync,
+) -> Vec<Vec<T>> {
     elements
         .par_iter()
         .enumerate()
         .map(|(i, ei)| {
             let mut row = Vec::new();
             for (ri, refl) in reflections.iter().enumerate() {
-                let x = mul(ei.c, *refl);
+                let target = KpTarget::new(ei, *refl);
                 for (j, ej) in elements.iter().enumerate() {
                     if ri == 0 && i == j {
                         continue; // K'_ii = 0 on a flat element, also on average
                     }
-                    if dist(x, ej.c) >= q.far_ratio * ej.h.max(ei.h) {
+                    if dist(target.x, ej.c) >= q.far_ratio * ej.h.max(ei.h) {
                         continue;
                     }
-                    let delta = if velocities[j] == C::default() {
-                        OnceLock::new()
-                    } else {
-                        OnceLock::from(kp_delta(ei, ej, *refl, q))
-                    };
-                    row.push(KpCorrection {
-                        source: j as u32,
-                        image: ri as u8,
-                        delta,
-                    });
+                    row.push(entry(j, ri, &target));
                 }
             }
             row
@@ -1073,21 +1111,28 @@ fn assemble_rhs(
 
 /// Element-averaged static K' correction on near pairs.
 fn correct_rhs(prep: &PreparedProblem, i: usize, alpha: C, qn: &[C], mut acc: C) -> C {
-    if alpha.norm() > 0.0 {
-        for pair in &prep.kp_correction[i] {
-            let j = pair.source as usize;
-            if qn[j] == C::default() {
-                continue;
+    if alpha == C::default() {
+        return acc;
+    }
+    match &prep.kp_correction {
+        KpTable::Disabled => (),
+        KpTable::Ready(rows) => {
+            for &(j, d) in &rows[i] {
+                acc -= alpha * qn[j as usize] * d;
             }
-            let d = pair.delta.get_or_init(|| {
-                kp_delta(
-                    &prep.elements[i],
-                    &prep.elements[j],
-                    prep.reflections[pair.image as usize],
-                    &prep.options.quadrature,
-                )
-            });
-            acc -= alpha * qn[j] * *d;
+        }
+        KpTable::Cached(rows) => {
+            for pair in &rows[i] {
+                let j = pair.source as usize;
+                if qn[j] == C::default() {
+                    continue;
+                }
+                let d = pair.delta.get_or_init(|| {
+                    KpTarget::new(&prep.elements[i], prep.reflections[pair.image as usize])
+                        .delta(&prep.elements[j], &prep.options.quadrature)
+                });
+                acc -= alpha * qn[j] * *d;
+            }
         }
     }
     acc
@@ -1307,9 +1352,13 @@ mod tests {
         drive[0] = all[0];
         let prep = prepare(drive.clone(), true);
         let eager = prepare(all.clone(), true);
-        assert!(!prep.kp_correction[0].is_empty());
+        let KpTable::Cached(rows) = &prep.kp_correction else {
+            panic!("expected sparse cache")
+        };
+        assert!(!rows[0].is_empty());
+        assert!(matches!(eager.kp_correction, KpTable::Ready(_)));
         let check = |last: usize| {
-            for pair in prep.kp_correction.iter().flatten() {
+            for pair in rows.iter().flatten() {
                 assert_eq!(pair.delta.get().is_some(), pair.source as usize <= last);
             }
         };
@@ -1330,7 +1379,10 @@ mod tests {
         let got = solve_frequency_with_velocities(&prep, 1800., &all).unwrap();
         assert_eq!(got.surface_pressure, want.surface_pressure);
         check(n - 1);
-        assert!(prepare(all, false).kp_correction.iter().all(Vec::is_empty));
+        assert!(matches!(
+            prepare(all, false).kp_correction,
+            KpTable::Disabled
+        ));
         let t = prep.setup_timings();
         assert_eq!(t.total_s, prep.setup_seconds());
         assert!(t.validation_s + t.geometry_s + t.corrections_s <= t.total_s + 1e-9);
