@@ -47,6 +47,10 @@ dependencies under `[dev-dependencies]` and exercise them with Cargo tests.
    Record both sides of a new experiment with the same runner.
    A fixture or harness change starts a new baseline. Capture setup separately
    from solve time and never sum overlapping sweep timers.
+   Fully driven solves without X parity include RHS work in `assembly_s`
+   and report zero separate `rhs_s`. Across a change in assembly strategy,
+   add these two timers per trial before computing the median. For multiple
+   excitations count shared assembly only once per frequency.
 
 4. Append the hypothesis, source revisions or patch identifiers, conditions,
    median and range, regressions, accuracy checks and interpretation to
