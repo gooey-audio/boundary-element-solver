@@ -197,9 +197,9 @@ pub struct Problem {
 /// Wall-clock timings of one frequency solve, in seconds.
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct Timings {
-    /// Matrix assembly.
+    /// Matrix assembly, including RHS work when the passes are fused.
     pub assembly_s: f64,
-    /// Right-hand side assembly.
+    /// Separate right-hand side assembly. Zero for fused assembly.
     pub rhs_s: f64,
     /// LU factorisation.
     pub lu_s: f64,
