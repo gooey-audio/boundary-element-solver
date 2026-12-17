@@ -4,6 +4,9 @@ This initial study used solver revision `81384a7`. For new comparisons
 use [the paired workflow](AGENTS.md) and [experiment log](benchmarks/FINDINGS.md).
 The [AVX2 follow-up](benchmarks/avx2/comparison.md) compares the first
 quadrature optimization with a fresh baseline on the same inputs.
+The [fused assembly comparison](benchmarks/fused-assembly/comparison.md)
+uses the AVX2 build as its baseline. For fully driven cases, compare
+matrix and RHS time together as described in the [experiment log](benchmarks/FINDINGS.md).
 
 ## Where the time goes
 
