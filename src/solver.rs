@@ -804,25 +804,35 @@ fn solve_typed<T: Scalar>(
     let n = prep.num_unknowns();
     let m = qs.len();
     let t = Instant::now();
-    let (mut a, mut odd) = assemble_matrices::<T>(prep, k, alpha, osc);
-    timings.assembly_s = t.elapsed().as_secs_f64();
-    let mut rhs_s = Vec::with_capacity(m);
     let rows = if prep.x_parity { n / 2 } else { n };
-    let mut b = Vec::with_capacity(rows * m);
     let mut odd_b = Vec::with_capacity((n - rows) * m);
-    for q in qs {
-        let t = Instant::now();
-        let rhs = assemble_rhs(prep, k, alpha, q, osc);
-        if prep.x_parity {
-            for (&r, &l) in rhs[..rows].iter().zip(&rhs[rows..]) {
-                b.push(T::from_c64((r + l) * 0.5));
-                odd_b.push(T::from_c64((r - l) * 0.5));
+    let mut rhs_s = Vec::with_capacity(m);
+    // Only fuse when every excitation needs every source. Sparse drives
+    // can skip most RHS pairs, and parity only assembles half the columns.
+    let (mut a, mut odd, mut b) = if !prep.x_parity && qs.iter().flatten().all(|v| v.norm() > 0.0) {
+        let (a, b) = assemble_fully_driven::<T>(prep, k, alpha, qs, osc);
+        timings.assembly_s = t.elapsed().as_secs_f64();
+        rhs_s.resize(m, 0.0);
+        (a, Vec::new(), b)
+    } else {
+        let (a, odd) = assemble_matrices::<T>(prep, k, alpha, osc);
+        timings.assembly_s = t.elapsed().as_secs_f64();
+        let mut b = Vec::with_capacity(rows * m);
+        for q in qs {
+            let t = Instant::now();
+            let rhs = assemble_rhs(prep, k, alpha, q, osc);
+            if prep.x_parity {
+                for (&r, &l) in rhs[..rows].iter().zip(&rhs[rows..]) {
+                    b.push(T::from_c64((r + l) * 0.5));
+                    odd_b.push(T::from_c64((r - l) * 0.5));
+                }
+            } else {
+                b.extend(rhs.into_iter().map(T::from_c64));
             }
-        } else {
-            b.extend(rhs.into_iter().map(T::from_c64));
+            rhs_s.push(t.elapsed().as_secs_f64());
         }
-        rhs_s.push(t.elapsed().as_secs_f64());
-    }
+        (a, odd, b)
+    };
     let (mut lu_s, mut solve_s) = lu_solve_in_place(&mut a, rows, &mut b, m, lu_par);
     if prep.x_parity {
         let (lu, solve) = lu_solve_in_place(&mut odd, rows, &mut odd_b, m, lu_par);
@@ -847,6 +857,64 @@ fn solve_typed<T: Scalar>(
         })
         .collect();
     (ps, per)
+}
+
+/// Compute K, W, V and K' in one traversal per pair. Each worker owns
+/// disjoint rows of both column-major outputs. Accumulate in f64 in the
+/// same image and source order as the separate passes, even for f32 LU.
+fn assemble_fully_driven<T: Scalar>(
+    prep: &PreparedProblem,
+    k: f64,
+    alpha: C,
+    qs: &[Vec<C>],
+    osc: &[Vec<(V3, f64)>],
+) -> (Vec<T>, Vec<T>) {
+    let n = prep.num_unknowns();
+    let m = qs.len();
+    let q = &prep.options.quadrature;
+    let mut a = vec![T::from_c64(C::default()); n * n];
+    let mut b = vec![T::from_c64(C::default()); n * m];
+    // Collect only row views. This works with faer's non-threaded Wasm
+    // build too, and avoids a separate dense array of RHS operators.
+    let rows: Vec<_> = faer::MatMut::from_column_major_slice_mut(&mut a, n, n)
+        .row_iter_mut()
+        .zip(faer::MatMut::from_column_major_slice_mut(&mut b, n, m).row_iter_mut())
+        .collect();
+    rows.into_par_iter().enumerate().for_each_init(
+        || vec![C::default(); n + m],
+        |scratch, (i, (mut a_row, mut b_row))| {
+            let (entries, rhs) = scratch.split_at_mut(n);
+            entries.fill(C::default());
+            for (r, qn) in rhs.iter_mut().zip(qs) {
+                *r = -alpha * 0.5 * qn[i];
+            }
+            for (ri, &refl) in prep.reflections.iter().enumerate() {
+                let x = mul(prep.centroids[i], refl);
+                let nx = mul(prep.normals[i], refl);
+                for (j, el) in prep.elements.iter().enumerate() {
+                    let coeff = if ri == 0 && i == j {
+                        let (v, w) = self_integrals(el, k, q.self_angular_order);
+                        entries[j] += C::new(0.5, 0.0) - alpha * w;
+                        v
+                    } else {
+                        let ints = integrate_element::<MODE_ALL>(el, x, nx, k, q, &osc[j]);
+                        entries[j] -= ints.k + alpha * ints.w;
+                        ints.v + alpha * ints.kp
+                    };
+                    for (r, qn) in rhs.iter_mut().zip(qs) {
+                        *r -= qn[j] * coeff;
+                    }
+                }
+            }
+            for (j, &entry) in entries.iter().enumerate() {
+                a_row[j] = T::from_c64(entry);
+            }
+            for (e, (&r, qn)) in rhs.iter().zip(qs).enumerate() {
+                b_row[e] = T::from_c64(correct_rhs(prep, i, alpha, qn, r));
+            }
+        },
+    );
+    (a, b)
 }
 
 /// Collocation at element centroids of the Burton–Miller equation
@@ -942,15 +1010,19 @@ fn assemble_rhs(
                     acc -= qn[j] * (ints.v + alpha * kp);
                 }
             }
-            // Element-averaged static K' correction on near pairs.
-            if alpha.norm() > 0.0 {
-                for &(j, _ri, d) in &prep.kp_correction[i] {
-                    acc -= alpha * qn[j as usize] * d;
-                }
-            }
-            acc
+            correct_rhs(prep, i, alpha, qn, acc)
         })
         .collect()
+}
+
+/// Element-averaged static K' correction on near pairs.
+fn correct_rhs(prep: &PreparedProblem, i: usize, alpha: C, qn: &[C], mut acc: C) -> C {
+    if alpha.norm() > 0.0 {
+        for &(j, _ri, d) in &prep.kp_correction[i] {
+            acc -= alpha * qn[j as usize] * d;
+        }
+    }
+    acc
 }
 
 /// Vertices of element `el` reflected by `refl`, reordered to stay
@@ -1135,4 +1207,57 @@ pub fn debug_operators(prep: &PreparedProblem, k: f64) -> [Vec<C>; 4] {
         .collect();
     let flat = |f: fn(&Ints) -> C| rows.iter().flat_map(|r| r.iter().map(f)).collect();
     [flat(|s| s.v), flat(|s| s.k), flat(|s| s.kp), flat(|s| s.w)]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::{octasphere, restrict_to_symmetry};
+
+    #[test]
+    fn fused_assembly_matches_separate_passes() {
+        let mesh = octasphere(0.1, 4, 1);
+        for symmetry in [Symmetry::Off, Symmetry::X, Symmetry::XY] {
+            let prep = PreparedProblem::new(
+                Problem {
+                    mesh: restrict_to_symmetry(&mesh, symmetry),
+                    velocities: HashMap::new(),
+                    element_velocities: None,
+                    observation_points: vec![],
+                },
+                SolveOptions {
+                    symmetry,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let n = prep.num_unknowns();
+            let qs: Vec<Vec<C>> = [1.0, -0.5]
+                .into_iter()
+                .map(|s| {
+                    (0..n)
+                        .map(|i| C::new(s + i as f64, s * (i + 1) as f64))
+                        .collect()
+                })
+                .collect();
+            // Exercise both zero coupling and oscillatory rules with
+            // static K' corrections, including images of the diagonal.
+            for (k, alpha) in [(5.0, C::default()), (55.0, C::new(0.0, -1.0 / 55.0))] {
+                let osc: Vec<_> = prep
+                    .elements
+                    .iter()
+                    .map(|el| oscillatory_rule(el, k, &prep.options.quadrature))
+                    .collect();
+                let (a, b) = assemble_fully_driven::<C>(&prep, k, alpha, &qs, &osc);
+                let (reference, _) = assemble_matrices::<C>(&prep, k, alpha, &osc);
+                assert_eq!(a, reference);
+                for (col, qn) in b.chunks_exact(n).zip(&qs) {
+                    assert_eq!(col, assemble_rhs(&prep, k, alpha, qn, &osc));
+                }
+                let (a32, b32) = assemble_fully_driven::<Complex32>(&prep, k, alpha, &qs, &osc);
+                assert!(a32.into_iter().eq(a.into_iter().map(Complex32::from_c64)));
+                assert!(b32.into_iter().eq(b.into_iter().map(Complex32::from_c64)));
+            }
+        }
+    }
 }
