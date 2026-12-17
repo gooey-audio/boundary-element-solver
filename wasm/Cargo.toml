@@ -6,7 +6,8 @@ license = "MIT"
 publish = false
 
 [lib]
-crate-type = ["cdylib"]
+# Cargo consumers can depend on this crate and build its cdylib by package name.
+crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 boundary-element-solver = { path = ".." }

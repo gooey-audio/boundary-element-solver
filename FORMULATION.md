@@ -198,6 +198,28 @@ Image method:
 - Forces, impedance and power are multiplied by 2 or 4.
 - Field points may lie anywhere.
 
+### Full meshes with independent mirrored sources
+
+For a full mesh with `Symmetry::Off`, `prepared.with_x_parity()?` checks that
+triangle i + N/2 is triangle i reflected through x = 0 with the final two
+vertices exchanged. The two tags and complex boundary velocities can differ.
+The collocation operator then has block rows `[A B]` and `[B A]`. Assemble
+the first N/2 columns and form the two systems
+
+```text
+(A + B) p_even = (b₁ + b₂) / 2
+(A − B) p_odd  = (b₁ − b₂) / 2
+p₁ = p_even + p_odd
+p₂ = p_even − p_odd
+```
+
+Both halves of the right-hand side include the usual element-averaged
+corrections. The two factorizations use half the dense matrix storage
+and one quarter of the leading LU operations of a full solve. Surface
+pressure is reconstructed in the original triangle order before evaluating
+fields, force and radiated power. The unit tests compare asymmetric drives
+in both precisions against the full system.
+
 ### Linear solve and data reuse
 
 - Assembly runs column by column (faer is column-major), in parallel with rayon.
@@ -415,7 +437,15 @@ a separate refinement study, as in [the sphere test](tests/accuracy.rs).
 - `PreparedProblem::new(problem, options)` validates the mesh and prepares geometry once.
 - `solve_frequency` uses the prepared drive. `solve_frequency_with_velocities`
   takes an explicit complex normal velocity per triangle.
+- `prepared.volume_velocity_excitation(tag, flow)` returns an element velocity
+  vector for a complex volume velocity in m³/s. It divides the flow by the
+  total meshed area of that tag, including any images.
+- `prepared.with_x_parity()` enables the [two-block solve](#full-meshes-with-independent-mirrored-sources)
+  on a full mesh in mirrored triangle order.
 - `solve_frequency_multi` shares assembly and LU across independent drives.
+  Dense observation grids also reuse field integrals across the drives.
+- `SweepPlan::matrix_bytes_for(n, precision, x_parity)` estimates dense matrix
+  storage before preparing a problem. Allow additional memory for scratch space.
 - `solve_sweep`, `solve_sweep_multi` and `solve_sweep_multi_planned` deliver
   results in frequency input order. The last takes a `SweepPlan` to control
   concurrent matrices and LU threads.
@@ -475,9 +505,9 @@ On failure, the CLI emits a final `{"error": "..."}` line and the exit code is
   infinite-baffle half-space Green's functions are not supported.
   `allow_open_edges` only disables the check. Mesh validation does not detect
   self-intersections or overlapping solids.
-- **Symmetric excitation only:** symmetry modes assume velocities and solutions
-  that are even about the planes. Antisymmetric excitations would need a sign
-  per image, which is not implemented.
+- **Image symmetry:** `Symmetry::X` and `Symmetry::XY` require even velocities
+  and solutions across their planes. Use a full mesh for arbitrary drives.
+  The optional X parity reduction requires exact mirrored triangle ordering.
 - **Impedance normalisation:** `impedance_by_tag` uses the tag's uniform
   velocity from `velocities`. For non-uniform `element_velocities`, use
   `force_by_tag`, `radiated_power` or `surface_pressure` instead.

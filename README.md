@@ -44,6 +44,29 @@ normal velocity points into the fluid. The time convention is `exp(+iωt)`.
 The [formulation and validation notes](FORMULATION.md) cover the equations,
 options, analytical comparisons and mesh limitations.
 
+### Independent sources
+
+For a mesh with independently driven patches tagged 10 and 11, solve both
+unit responses together. This example uses a volume velocity of 1 L/s per
+source and a complex weight on the second source at one frequency.
+
+```rust
+let flow = Complex64::new(1e-3, 0.0);
+let drives = [
+    prepared.volume_velocity_excitation(10, flow)?,
+    prepared.volume_velocity_excitation(11, flow)?,
+];
+let fields = boundary_element_solver::solve_frequency_multi(&prepared, 1000.0, &drives)?;
+let weight = Complex64::from_polar(0.8, -0.5);
+let pressure = fields[0].pressure_at_points[0] + weight * fields[1].pressure_at_points[0];
+```
+
+Each additional mix reuses the complex pressure transfers. Use
+`solve_sweep_multi` for a frequency grid. A full mesh with exactly mirrored
+triangle ordering can use `prepared.with_x_parity()?` to halve dense matrix
+storage while retaining independent sources. See [full-mesh symmetry](FORMULATION.md#full-meshes-with-independent-mirrored-sources)
+for the ordering and reconstruction rules.
+
 ## JSON CLI
 
 The native executable retains the name `horn-bem` and accepts a file or stdin.
@@ -84,6 +107,29 @@ frequency on the same instance. Use a Web Worker for larger solves so the UI
 stays responsive. Each matrix alone takes 8 N² bytes in f32 or 16 N² in f64
 for N triangles after symmetry reduction. Budget for scratch space and each
 additional worker. The browser accepts fixed tag or element velocities.
+
+### Build the web module from a Cargo dependency
+
+A Rust application can resolve the native library and web bindings from
+the same Git commit. Include the following entries in its Cargo manifest.
+
+```toml
+[dependencies]
+boundary-element-solver = { git = "https://github.com/gooey-audio/boundary-element-solver", branch = "main" }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+boundary-element-solver-wasm = { git = "https://github.com/gooey-audio/boundary-element-solver", branch = "main" }
+```
+
+Refresh the two packages together, then build the web module with the
+application's lockfile and matching wasm-bindgen CLI.
+
+```sh
+cargo update -p boundary-element-solver -p boundary-element-solver-wasm
+cargo build --locked --release --target wasm32-unknown-unknown -p boundary-element-solver-wasm
+wasm-bindgen --target web --out-dir pkg --out-name boundary_element_solver \
+  "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release/boundary_element_solver_wasm.wasm"
+```
 
 ## Build and test
 
