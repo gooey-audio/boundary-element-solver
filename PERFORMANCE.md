@@ -2,7 +2,8 @@
 
 This initial study used solver revision `81384a7`. For new comparisons
 use [the paired workflow](AGENTS.md) and [experiment log](benchmarks/FINDINGS.md).
-The solver and quadrature code are unchanged.
+The [AVX2 follow-up](benchmarks/avx2/comparison.md) compares the first
+quadrature optimization with a fresh baseline on the same inputs.
 
 ## Where the time goes
 

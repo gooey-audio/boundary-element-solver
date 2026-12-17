@@ -77,9 +77,73 @@ There are no REW measurements yet. Before a physical comparison, record
 the build and measurement details, verify the actual driver geometry,
 replace the Gen2 proxy with a verified profile and check mesh convergence.
 
+## 2026-12-17 · Four-point AVX2 integration
+
+**Hypothesis.** Evaluating four quadrature points together should help
+the long oscillatory rules more than short rules. The three-point rule
+leaves a lane unused, and LU and recursive subdivision still take time.
+
+**What changed.** [The AVX2 kernel](../src/integrate/avx2.rs) batches
+regular interactions on x86-64 after runtime feature detection. It
+evaluates distance, phase and the selected complex operators in f64.
+The three-point tail duplicates the last valid node and discards the
+extra lane. Contributions are summed in scalar order. Both paths use the
+same polynomial coefficients. Unsupported CPUs, WebAssembly, exceptional
+phase batches, short tails of one or two points, near subdivision and
+singular self terms use scalar evaluation.
+
+**Experiment.** Compare [scalar](avx2/before.json) at `2cf3efb` with
+[AVX2](avx2/after.json) at `9360a76`. Both include the same mirrored-drive
+logic and Rust harness. Locked release builds, rustc 1.100.1, no extra
+compiler flags, two Rayon threads on the same Xeon Platinum 8259CL Linux
+VM. Each case had one warm-up and three measured trials. Each phase uses
+its own median. Totals exclude setup. Only the hostname has been anonymized.
+Recreate the first table in the [phase comparison](avx2/comparison.md) with
+
+```sh
+cargo run --release --locked --example bench -- compare benchmarks/avx2/before.json benchmarks/avx2/after.json
+```
+
+**Results.** Median solve time fell in all 11 cases in this run. The
+16-frequency Round OS sweep took 6.754 → 4.055 s (−40.0%). When running
+those frequencies sequentially, assembly fell 5.568 → 3.531 s and field
+evaluation fell 1.086 → 0.582 s. The 4,000-panel f64 cylinder fell
+4.099 → 3.559 s (−13.2%). Its LU alone still accounts for a large part
+of the total. The largest reduction was on the bare control, so frequency
+and quadrature order alone do not predict the gain. The A520G2 proxy
+fell 7.895 → 5.271 s (−33.2%). This measures a simulation workload only.
+
+**Reverse order.** Reran four cases with the AVX2 binary first, one
+warm-up and nine measured trials per binary. Each binary's SHA-256
+matched its original capture. The [raw repeats](avx2/repeats.csv) label
+the binaries by those matches, with trial 0 marking warm-up. The bare
+control again showed a large reduction (−62.4%), including −61.8% in
+assembly. Tritonia-S took 25.7% less time and sphere980 took 10.0% less.
+The sphere2000 reduction shrank from 19.2% to 8.1% and the repeat ranges
+overlapped (1.020–1.124 s versus 0.897–1.102 s). The initial scalar run
+included a 2.021 s trial. Treat the magnitude on that case as uncertain.
+
+**Trade-offs.** Some phases got slower. In the initial measurements the
+A520G2 proxy took 13.3% longer to prepare, and the baffle RHS took 9.3%
+longer. Tritonia-S setup and RHS rose 10.5% and 18.1% respectively. On
+repeat these increases narrowed to 6.6% and 4.7% with overlapping ranges.
+The total gain came mainly from assembly. These single-machine timings
+cannot isolate how much comes from the trigonometry versus the rest of
+the batched kernel, or establish a gain on other architectures.
+
+**Checks.** All 52 release workspace tests passed. New tests check exact
+agreement with scalar results around quadrant boundaries, across the four
+operator modes and for rule lengths from 1 through 169 points, including
+fallback cases. Existing reference data and tolerances were unchanged.
+All three Node WebAssembly tests passed. Chrome blocked the local
+`file://` fetch, so the browser smoke test ran over loopback HTTP and passed.
+
+**Next.** Check whether short rules explain the setup and RHS increases
+by varying the dispatch threshold. Measure matrix and RHS reuse separately.
+
 ## Experiments to run
 
-1. Compare scalar and batched trigonometry across short and long quadrature loops.
+1. Measure the cost of batching short rules and evaluate ARM and WebAssembly separately.
 2. Measure reuse of distances and phase between matrix and RHS for sparse and full drives.
 3. Measure LU across problem sizes, worker counts and shared factorizations.
 4. Separate validation, geometry and static correction costs during preparation.
