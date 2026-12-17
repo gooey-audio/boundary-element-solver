@@ -488,7 +488,10 @@ JSON complex numbers are pairs `[real, imaginary]`.
   `[frequency][triangle][real, imaginary]`. It overrides tag velocities and
   cannot be combined with constant `element_velocities`. Rows are validated
   before solving. This enables structural FEM wall-velocity sweeps with a
-  single prepared mesh; results are emitted in input frequency order.
+  single prepared mesh. Adjacent rows at exactly the same frequency
+  share one matrix and LU in batches of up to 16 drives to bound temporary
+  storage. Results stay in input order. Each result repeats the batch's
+  assembly, LU and total time. Count these once per batch.
 - Every field of `options` (and `options.quadrature`) has a default, and
   unknown fields in the top-level request, options and quadrature are rejected.
 - Symmetry and precision accept `"Off"`/`"off"`/`"none"`, `"X"`/`"x"`,
