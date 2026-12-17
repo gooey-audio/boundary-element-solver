@@ -51,38 +51,61 @@ const fn need_w(m: u8) -> bool {
     m == MODE_MATRIX || m == MODE_ALL
 }
 
+#[cfg(target_arch = "x86_64")]
+mod avx2;
+
+// Cody–Waite range reduction and fdlibm coefficients shared by both paths.
+const PHASE_LIMIT: f64 = 1e5;
+#[allow(clippy::excessive_precision)]
+const HALF_PI_SPLIT: [f64; 3] = [
+    1.570_796_326_734_125_614_17,
+    6.077_100_506_303_965_976_6e-11,
+    2.022_266_248_711_166_455_8e-21,
+];
+#[allow(clippy::excessive_precision)]
+const SIN_COEFF: [f64; 6] = [
+    -1.666_666_666_666_663_243_48e-1,
+    8.333_333_333_322_489_461_24e-3,
+    -1.984_126_982_985_794_931_34e-4,
+    2.755_731_370_707_006_767_89e-6,
+    -2.505_076_025_340_686_341_95e-8,
+    1.589_690_995_211_550_102_21e-10,
+];
+#[allow(clippy::excessive_precision)]
+const COS_COEFF: [f64; 6] = [
+    4.166_666_666_666_660_190_37e-2,
+    -1.388_888_888_887_410_957_49e-3,
+    2.480_158_728_947_672_941_78e-5,
+    -2.755_731_435_139_066_330_35e-7,
+    2.087_572_321_298_174_827_90e-9,
+    -1.135_964_755_778_819_482_65e-11,
+];
+
+#[inline(always)]
+fn polynomial(z: f64, coeff: [f64; 6]) -> f64 {
+    let mut p = coeff[5];
+    for i in (0..5).rev() {
+        p = coeff[i] + z * p;
+    }
+    p
+}
+
 /// `(sin x, cos x)` for `0 <= x < ~1e5`: Cody–Waite reduction by π/2 and
 /// the fdlibm minimax kernels (error ≲ 2 ulp). Branch-light and roughly
 /// twice as fast as the libm call it replaces in the kernel hot loop.
 #[inline(always)]
-#[allow(clippy::excessive_precision)] // fdlibm constants, kept verbatim
 pub fn fast_sin_cos(x: f64) -> (f64, f64) {
-    const TWO_OVER_PI: f64 = std::f64::consts::FRAC_2_PI;
-    const PIO2_1: f64 = 1.570_796_326_734_125_614_17;
-    const PIO2_2: f64 = 6.077_100_506_303_965_976_6e-11;
-    const PIO2_3: f64 = 2.022_266_248_711_166_455_8e-21;
-    if x.is_nan() || x.abs() >= 1e5 {
+    if x.is_nan() || x.abs() >= PHASE_LIMIT {
         return x.sin_cos();
     }
-    let q = (x * TWO_OVER_PI).round();
-    let r = ((x - q * PIO2_1) - q * PIO2_2) - q * PIO2_3;
+    let q = (x * std::f64::consts::FRAC_2_PI).round();
+    let mut r = x;
+    for term in HALF_PI_SPLIT {
+        r -= q * term;
+    }
     let z = r * r;
-    let sin_r = r + r
-        * z
-        * (-1.666_666_666_666_663_243_48e-1
-            + z * (8.333_333_333_322_489_461_24e-3
-                + z * (-1.984_126_982_985_794_931_34e-4
-                    + z * (2.755_731_370_707_006_767_89e-6
-                        + z * (-2.505_076_025_340_686_341_95e-8
-                            + z * 1.589_690_995_211_550_102_21e-10)))));
-    let cos_r = 1.0 - 0.5 * z
-        + z * z
-            * (4.166_666_666_666_660_190_37e-2
-                + z * (-1.388_888_888_887_410_957_49e-3
-                    + z * (2.480_158_728_947_672_941_78e-5
-                        + z * (-2.755_731_435_139_066_330_35e-7
-                            + z * (2.087_572_321_298_174_827_90e-9
-                                + z * -1.135_964_755_778_819_482_65e-11)))));
+    let sin_r = r + r * z * polynomial(z, SIN_COEFF);
+    let cos_r = 1.0 - 0.5 * z + z * z * polynomial(z, COS_COEFF);
     match (q as i64) & 3 {
         0 => (sin_r, cos_r),
         1 => (cos_r, -sin_r),
@@ -180,19 +203,23 @@ pub fn integrate_element<const M: u8>(
     let kh = k * el.h;
     if ratio < q.near_ratio {
         subdivide::<M>(&mut acc, &el.v, el.n, x, nx, k, q, 0);
-    } else if kh > q.max_kh_leaf {
+        return acc;
+    }
+    let points: &[(V3, f64)] = if kh > q.max_kh_leaf {
         debug_assert!(!osc.is_empty());
-        for &(y, w) in osc {
-            accumulate::<M>(&mut acc, x, nx, y, el.n, w, k);
-        }
+        osc
     } else if ratio >= q.far_ratio && kh <= q.max_kh_far {
-        for &(y, w) in &el.q3 {
-            accumulate::<M>(&mut acc, x, nx, y, el.n, w, k);
-        }
+        &el.q3
     } else {
-        for &(y, w) in &el.q7 {
-            accumulate::<M>(&mut acc, x, nx, y, el.n, w, k);
-        }
+        &el.q7
+    };
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("avx2") {
+        // SAFETY: the runtime check covers all instructions in this path.
+        return unsafe { avx2::rule::<M>(points, x, nx, el.n, k) };
+    }
+    for &(y, w) in points {
+        accumulate::<M>(&mut acc, x, nx, y, el.n, w, k);
     }
     acc
 }
