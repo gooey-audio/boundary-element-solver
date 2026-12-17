@@ -236,7 +236,15 @@ in both precisions against the full system.
 - element centroids, normals, areas and diameters;
 - 3- and 7-point quadrature points;
 - the reflection set;
-- the sparse table of static `K'` averaging corrections for near pairs.
+- the sparse table of near pairs and static `K'` averaging corrections
+  for driven sources, when both Burton–Miller and averaging are enabled.
+
+A source with zero default velocity makes no RHS contribution. Its
+correction values are computed once when an explicit drive first needs
+them with nonzero coupling, and are shared across later frequencies.
+That first use is included in RHS time (assembly time for a fused solve).
+The near-pair search still runs during preparation. `setup_timings()`
+reports validation, geometry, static corrections and total wall time.
 
 Per frequency, the large-element quadrature points are built once (see
 above). Near-field subdivision points are regenerated on the fly. Storing them
