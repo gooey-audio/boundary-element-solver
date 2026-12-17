@@ -7,6 +7,7 @@ use crate::types::*;
 use num_complex::{Complex32, Complex64 as C};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap};
+use std::sync::OnceLock;
 use web_time::Instant;
 
 /// Wall-clock seconds spent preparing a problem, independent of frequency.
@@ -37,10 +38,8 @@ pub struct PreparedProblem {
     observation_points: Vec<V3>,
     options: SolveOptions,
     reflections: Vec<V3>,
-    /// Per collocation row: `(j, image, Δ)` with
-    /// `Δ = avg_{e_i} K'₀_j − K'₀_j(x_i)` (static adjoint double layer,
-    /// see `integrate::averaged_kp_static`).
-    kp_correction: Vec<Vec<(u32, u8, f64)>>,
+    /// Near pairs in image and source order for each collocation row.
+    kp_correction: Vec<Vec<KpCorrection>>,
     /// Reference radius `R` for the coupling ramp.
     reference_radius: f64,
     setup: SetupTimings,
@@ -118,8 +117,13 @@ impl PreparedProblem {
         };
         let geometry_s = t.elapsed().as_secs_f64();
         let t = Instant::now();
-        let kp_correction = if options.quadrature.kp_element_average {
-            kp_corrections(&elements, &reflections, &options.quadrature)
+        let kp_correction = if options.burton_miller && options.quadrature.kp_element_average {
+            kp_corrections(
+                &elements,
+                &reflections,
+                &options.quadrature,
+                &element_velocity,
+            )
         } else {
             vec![Vec::new(); elements.len()]
         };
@@ -281,13 +285,33 @@ fn full_body_radius(mesh: &BemMesh, sym: Symmetry) -> f64 {
     0.5 * norm(sub(hi, lo))
 }
 
-/// Precompute the static element-averaging correction of `K'` for all
-/// near pairs (frequency independent).
+/// Static Δ = avg_{e_i} K'₀_j − K'₀_j(x_i) for one source and target image.
+/// Concurrent frequencies can activate the same initially silent source.
+#[derive(Clone, Debug)]
+struct KpCorrection {
+    source: u32,
+    image: u8,
+    delta: OnceLock<f64>,
+}
+
+fn kp_delta(target: &Element, source: &Element, refl: V3, q: &QuadratureOptions) -> f64 {
+    let t = target_triangle(target, refl);
+    let avg = averaged_kp_static(&t, source, q.near_ratio, q.kp_average_depth);
+    let x = mul(target.c, refl);
+    let nx = mul(target.n, refl);
+    avg - integrate_element::<MODE_RHS>(source, x, nx, 0.0, q, &[])
+        .kp
+        .re
+}
+
+/// Prepare corrections for the default drive. Keep the near-pair indices
+/// for other sources so explicit drives only pay for newly activated pairs.
 fn kp_corrections(
     elements: &[Element],
     reflections: &[V3],
     q: &QuadratureOptions,
-) -> Vec<Vec<(u32, u8, f64)>> {
+    velocities: &[C],
+) -> Vec<Vec<KpCorrection>> {
     elements
         .par_iter()
         .enumerate()
@@ -295,8 +319,6 @@ fn kp_corrections(
             let mut row = Vec::new();
             for (ri, refl) in reflections.iter().enumerate() {
                 let x = mul(ei.c, *refl);
-                let nx = mul(ei.n, *refl);
-                let t = target_triangle(ei, *refl);
                 for (j, ej) in elements.iter().enumerate() {
                     if ri == 0 && i == j {
                         continue; // K'_ii = 0 on a flat element, also on average
@@ -304,9 +326,16 @@ fn kp_corrections(
                     if dist(x, ej.c) >= q.far_ratio * ej.h.max(ei.h) {
                         continue;
                     }
-                    let avg = averaged_kp_static(&t, ej, q.near_ratio, q.kp_average_depth);
-                    let col = integrate_element::<MODE_RHS>(ej, x, nx, 0.0, q, &[]).kp.re;
-                    row.push((j as u32, ri as u8, avg - col));
+                    let delta = if velocities[j] == C::default() {
+                        OnceLock::new()
+                    } else {
+                        OnceLock::from(kp_delta(ei, ej, *refl, q))
+                    };
+                    row.push(KpCorrection {
+                        source: j as u32,
+                        image: ri as u8,
+                        delta,
+                    });
                 }
             }
             row
@@ -1045,8 +1074,20 @@ fn assemble_rhs(
 /// Element-averaged static K' correction on near pairs.
 fn correct_rhs(prep: &PreparedProblem, i: usize, alpha: C, qn: &[C], mut acc: C) -> C {
     if alpha.norm() > 0.0 {
-        for &(j, _ri, d) in &prep.kp_correction[i] {
-            acc -= alpha * qn[j as usize] * d;
+        for pair in &prep.kp_correction[i] {
+            let j = pair.source as usize;
+            if qn[j] == C::default() {
+                continue;
+            }
+            let d = pair.delta.get_or_init(|| {
+                kp_delta(
+                    &prep.elements[i],
+                    &prep.elements[j],
+                    prep.reflections[pair.image as usize],
+                    &prep.options.quadrature,
+                )
+            });
+            acc -= alpha * qn[j] * *d;
         }
     }
     acc
@@ -1240,6 +1281,60 @@ pub fn debug_operators(prep: &PreparedProblem, k: f64) -> [Vec<C>; 4] {
 mod tests {
     use super::*;
     use crate::testing::{octasphere, restrict_to_symmetry};
+
+    #[test]
+    fn inactive_corrections_are_cached_across_drives_and_frequencies() {
+        let mesh = restrict_to_symmetry(&octasphere(0.1, 4, 1), Symmetry::XY);
+        let n = mesh.triangles.len();
+        let prepare = |velocities, burton_miller| {
+            PreparedProblem::new(
+                Problem {
+                    mesh: mesh.clone(),
+                    element_velocities: Some(velocities),
+                    ..Default::default()
+                },
+                SolveOptions {
+                    symmetry: Symmetry::XY,
+                    burton_miller,
+                    compute_surface_pressure: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        };
+        let all = vec![C::new(1., -0.25); n];
+        let mut drive = vec![C::default(); n];
+        drive[0] = all[0];
+        let prep = prepare(drive.clone(), true);
+        let eager = prepare(all.clone(), true);
+        assert!(!prep.kp_correction[0].is_empty());
+        let check = |last: usize| {
+            for pair in prep.kp_correction.iter().flatten() {
+                assert_eq!(pair.delta.get().is_some(), pair.source as usize <= last);
+            }
+        };
+        check(0);
+        drive[1] = C::new(0., 0.75);
+        // No static correction when the coupling ramp is zero.
+        solve_frequency_with_velocities(&prep, 20., &drive).unwrap();
+        check(0);
+        let freqs = [1600., 1900., 2200.];
+        let batch = [drive];
+        let got = solve_sweep_multi(&prep, &freqs, &batch, |_| {}).unwrap();
+        check(1);
+        for (&hz, results) in freqs.iter().zip(&got) {
+            let want = solve_frequency_with_velocities(&eager, hz, &batch[0]).unwrap();
+            assert_eq!(results[0].surface_pressure, want.surface_pressure);
+        }
+        let want = solve_frequency(&eager, 1800.).unwrap();
+        let got = solve_frequency_with_velocities(&prep, 1800., &all).unwrap();
+        assert_eq!(got.surface_pressure, want.surface_pressure);
+        check(n - 1);
+        assert!(prepare(all, false).kp_correction.iter().all(Vec::is_empty));
+        let t = prep.setup_timings();
+        assert_eq!(t.total_s, prep.setup_seconds());
+        assert!(t.validation_s + t.geometry_s + t.corrections_s <= t.total_s + 1e-9);
+    }
 
     #[test]
     fn fused_assembly_matches_separate_passes() {
