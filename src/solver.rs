@@ -10,6 +10,9 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;
 use web_time::Instant;
 
+#[cfg(all(feature = "cuda", not(target_arch = "wasm32")))]
+pub(crate) mod cuda;
+
 /// Wall-clock seconds spent preparing a problem, independent of frequency.
 #[derive(Clone, Copy, Debug)]
 pub struct SetupTimings {
@@ -497,6 +500,28 @@ fn solve_impl_multi(
     excitations: &[&[C]],
     lu_par: faer::Par,
 ) -> Result<Vec<FrequencyResult>, BemError> {
+    solve_with(prep, f_hz, excitations, |k, alpha, qs, osc, shared| {
+        Ok(match prep.options.precision {
+            Precision::F64 => solve_typed::<C>(prep, k, alpha, qs, osc, lu_par, shared),
+            Precision::F32 => solve_typed::<Complex32>(prep, k, alpha, qs, osc, lu_par, shared),
+        })
+    })
+}
+
+type Solutions = (Vec<Vec<C>>, Vec<(f64, f64)>);
+
+fn solve_with(
+    prep: &PreparedProblem,
+    f_hz: f64,
+    excitations: &[&[C]],
+    solve: impl FnOnce(
+        f64,
+        C,
+        &[Vec<C>],
+        &[Vec<(V3, f64)>],
+        &mut Timings,
+    ) -> Result<Solutions, BemError>,
+) -> Result<Vec<FrequencyResult>, BemError> {
     let t_total = Instant::now();
     if !(f_hz.is_finite() && f_hz > 0.0) {
         return Err(BemError::InvalidFrequency(f_hz));
@@ -553,10 +578,7 @@ fn solve_impl_multi(
         .map(|e| oscillatory_rule(e, k, &o.quadrature))
         .collect();
     let osc_s = t.elapsed().as_secs_f64();
-    let (ps, per) = match o.precision {
-        Precision::F64 => solve_typed::<C>(prep, k, alpha, &qs, &osc, lu_par, &mut shared),
-        Precision::F32 => solve_typed::<Complex32>(prep, k, alpha, &qs, &osc, lu_par, &mut shared),
-    };
+    let (ps, per) = solve(k, alpha, &qs, &osc, &mut shared)?;
     shared.assembly_s += osc_s;
     if ps.iter().flatten().any(|z| !z.is_finite()) {
         return Err(BemError::SingularSystem(f_hz));
@@ -1016,6 +1038,32 @@ fn assemble_fully_driven<T: Scalar>(
 /// `(½ I - K - α W) p = -(V + α (½ I + K')) q`
 ///
 /// with images for symmetry. Column-parallel (faer is column-major).
+fn matrix_column<'a>(
+    prep: &'a PreparedProblem,
+    k: f64,
+    alpha: C,
+    osc: &'a [Vec<(V3, f64)>],
+    j: usize,
+) -> impl Fn(usize) -> C + 'a {
+    let q = &prep.options.quadrature;
+    let el = &prep.elements[j];
+    let (_, w_self) = self_integrals(el, k, q.self_angular_order);
+    move |i: usize| {
+        let mut acc = C::default();
+        for (ri, refl) in prep.reflections.iter().enumerate() {
+            if ri == 0 && i == j {
+                acc += C::new(0.5, 0.0) - alpha * w_self;
+                continue;
+            }
+            let x = mul(prep.centroids[i], *refl);
+            let nx = mul(prep.normals[i], *refl);
+            let ints = integrate_element::<MODE_MATRIX>(el, x, nx, k, q, &osc[j]);
+            acc -= ints.k + alpha * ints.w;
+        }
+        acc
+    }
+}
+
 fn assemble_matrices<T: Scalar>(
     prep: &PreparedProblem,
     k: f64,
@@ -1023,25 +1071,7 @@ fn assemble_matrices<T: Scalar>(
     osc: &[Vec<(V3, f64)>],
 ) -> (Vec<T>, Vec<T>) {
     let n = prep.num_unknowns();
-    let q = &prep.options.quadrature;
-    let column = |j: usize| {
-        let el = &prep.elements[j];
-        let (_, w_self) = self_integrals(el, k, q.self_angular_order);
-        move |i: usize| {
-            let mut acc = C::default();
-            for (ri, refl) in prep.reflections.iter().enumerate() {
-                if ri == 0 && i == j {
-                    acc += C::new(0.5, 0.0) - alpha * w_self;
-                    continue;
-                }
-                let x = mul(prep.centroids[i], *refl);
-                let nx = mul(prep.normals[i], *refl);
-                let ints = integrate_element::<MODE_MATRIX>(el, x, nx, k, q, &osc[j]);
-                acc -= ints.k + alpha * ints.w;
-            }
-            acc
-        }
-    };
+    let column = |j| matrix_column(prep, k, alpha, osc, j);
     if !prep.x_parity {
         let mut full = vec![T::from_c64(C::default()); n * n];
         full.par_chunks_mut(n).enumerate().for_each(|(j, col)| {

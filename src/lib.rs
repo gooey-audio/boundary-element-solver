@@ -63,6 +63,8 @@ pub mod testing;
 mod types;
 
 pub use num_complex::Complex64;
+#[cfg(all(feature = "cuda", not(target_arch = "wasm32")))]
+pub use solver::cuda::{CudaProblem, CudaSolver};
 pub use solver::{
     debug_operators, solve_frequency, solve_frequency_multi, solve_frequency_with_velocities,
     solve_sweep, solve_sweep_multi, solve_sweep_multi_planned, PreparedProblem, SetupTimings,
