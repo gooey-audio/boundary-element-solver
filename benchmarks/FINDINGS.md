@@ -141,10 +141,101 @@ All three Node WebAssembly tests passed. Chrome blocked the local
 **Next.** Check whether short rules explain the setup and RHS increases
 by varying the dispatch threshold. Measure matrix and RHS reuse separately.
 
+## 2026-12-17 · Shared matrix and RHS quadrature
+
+**Hypothesis.** A fully driven body needs both sets of boundary operators
+for every source and target. Computing all four in one pass should save
+quadrature work. The gain should shrink as LU takes a larger share of
+the solve. Sparse controls should see little change.
+
+**Method.** Compare [PR #1's AVX2 build](fused-assembly/before.json)
+at `aa04bac` with [fused assembly](fused-assembly/after.json) at `614788a`.
+Same two-thread Xeon Platinum 8259CL Linux VM, rustc 1.100.1, locked
+release builds, no extra flags. The Rust runner checked the environment
+and input fingerprints. The archived captures anonymize the hostname.
+Each of the 11 cases had one excluded warm-up and three measured trials.
+Solve totals exclude setup. Recreate the first table in the
+[phase report](fused-assembly/comparison.md) with
+
+```sh
+cargo run --release --locked --example bench -- compare benchmarks/fused-assembly/before.json benchmarks/fused-assembly/after.json
+```
+
+**Implementation.** Each worker owns disjoint rows of the column-major
+matrix and all RHS vectors. It computes the four operators together,
+applies the two self terms once per diagonal and keeps the original
+image and source summation order. Storage beyond the outputs consists
+of row views and linear scratch space per active task. With any undriven
+panel in any excitation, or with X parity enabled, the solver retains
+the separate passes. Only the two sphere cases exercise fusion here.
+
+**How to read the timers.** Fused assembly includes RHS work. The
+separate RHS timer reads zero. For a fair comparison, add `assembly_s`
+and `rhs_s` within each measured trial, then take the median. The
+phase report lists each timer's median independently.
+
+**Results.** Median ms [min, max]. The three-trial runs used the
+separate build first. The nine-trial checks reversed that order using
+the same saved binaries, verified against the original SHA-256 hashes.
+The [repeat data](fused-assembly/repeats.csv) use these hashes to identify
+the builds as `before` and `after`. Trial 0 is the warm-up.
+
+| Trials | Case | Time | Separate | Fused | Change |
+|---:|---|---|---:|---:|---:|
+| 3 | `sphere980` | Matrix + RHS | 212.7 [200.3, 232.0] | 140.5 [138.3, 143.0] | -34.0% |
+| 3 | `sphere980` | Solve total | 256.2 [243.1, 278.1] | 184.2 [183.7, 189.3] | -28.1% |
+| 3 | `sphere2000` | Matrix + RHS | 737.5 [716.4, 768.9] | 486.8 [482.6, 509.4] | -34.0% |
+| 3 | `sphere2000` | Solve total | 1036.7 [1013.0, 1059.5] | 776.9 [775.9, 814.7] | -25.1% |
+| 9 | `sphere980` | Matrix + RHS | 202.3 [195.1, 210.9] | 128.4 [122.5, 151.6] | -36.5% |
+| 9 | `sphere980` | Solve total | 246.3 [240.1, 255.5] | 170.8 [167.3, 199.5] | -30.6% |
+| 9 | `sphere2000` | Matrix + RHS | 661.8 [643.0, 793.8] | 458.2 [439.5, 645.7] | -30.8% |
+| 9 | `sphere2000` | Solve total | 949.5 [900.9, 1064.1] | 769.7 [712.9, 927.8] | -18.9% |
+
+Combined assembly time fell by about a third for each sphere. On the
+2,000-panel sphere the median solve reduction narrowed from 25.1% to
+18.9% on repeat, with overlapping ranges. On the smaller sphere the
+reduction was 28.1% initially and 30.6% on repeat. The larger problem
+spent more time in LU, which this change leaves untouched.
+
+**Sparse controls.** The three-trial solve changes ranged from −5.7%
+(Tritonia-S) to +11.9% (bare driver). The bare driver's increase narrowed
+to +0.7% on repeat. Tritonia-S came in at −3.7%, and the 12-inch baffle
+went from +1.1% to −6.2%. The 1,904-panel cylinder went from −2.3% to
++7.3%. Its baseline repeat restarted after an interrupted process, so
+there was a gap between the two builds. All four repeat ranges overlapped.
+The A520G2 proxy took 3.4% less time in the initial suite. These sparse
+cases use separate passes and provide no consistent evidence of a gain.
+
+**Sweep check.** The default Round OS sweep took 5.1% longer initially
+and 5.2% longer in reverse order. The latter ranged from 3.991 to 4.184 s
+before and 3.889 to 4.522 s after. To check sensitivity to timing drift,
+we ran eight shorter blocks in the order ABBA BAAB, where A is the baseline
+and B is the candidate. Each block starts a fresh copy of the saved
+binary with `--case sweep --threads 2 --trials 2`. Exclude the warm-up
+from each block and pool eight measured trials per build. The
+[block data](fused-assembly/sweep.csv) include warm-ups as trial 0.
+
+The alternating blocks gave 3.981 s [3.903, 4.303] before and 4.112 s
+[3.965, 4.371] after (+3.3%). All three comparisons point toward a
+possible sweep regression. Only 20 of 528 panels are driven, so the
+sweep takes the original separate passes. The ranges overlap and the
+measurements do not identify a cause. Check a second host and profile
+the sparse sweep before assuming this cost will generalize.
+
+**Verification and limits.** Formatting, release Clippy and 54 workspace
+tests passed. Before LU, fused and separate matrix and RHS entries matched
+exactly across Off/X/XY image symmetry, zero and nonzero coupling and
+both matrix precisions. A mixed batch also reproduced the two fully
+driven surface pressures within 1e-10 relative error. Three Node tests
+and the browser smoke test passed with the rebuilt WebAssembly package.
+Chrome used loopback HTTP due to its local file restrictions. The timings
+are for single excitations on one native CPU. Multi-drive and WebAssembly
+speed remain unmeasured.
+
 ## Experiments to run
 
 1. Measure the cost of batching short rules and evaluate ARM and WebAssembly separately.
-2. Measure reuse of distances and phase between matrix and RHS for sparse and full drives.
+2. Recheck the sparse sweep on a second host and measure dense multi-drive assembly.
 3. Measure LU across problem sizes, worker counts and shared factorizations.
 4. Separate validation, geometry and static correction costs during preparation.
 

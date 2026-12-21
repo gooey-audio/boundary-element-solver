@@ -57,6 +57,43 @@ fn multi_equals_separate_solves() {
 }
 
 #[test]
+fn fully_driven_batch_agrees_with_a_mixed_batch() {
+    let prep = PreparedProblem::new(
+        Problem {
+            mesh: icosphere(0.1, 2, 1),
+            ..problem()
+        },
+        SolveOptions {
+            compute_surface_pressure: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let mut drives = vec![
+        vec![Complex64::new(1.0, -0.3); prep.num_unknowns()],
+        prep.centroids()
+            .iter()
+            .map(|p| Complex64::new(0.1 + p[0], 0.2 - p[2]))
+            .collect(),
+    ];
+    let fused = solve_frequency_multi(&prep, 1500.0, &drives).unwrap();
+    drives.push(hemisphere_excitations(&prep).remove(0));
+    let mixed = solve_frequency_multi(&prep, 1500.0, &drives).unwrap();
+    for (a, b) in fused.iter().zip(&mixed) {
+        assert_eq!(a.timings.rhs_s, 0.0);
+        for (&x, &y) in a
+            .surface_pressure
+            .as_ref()
+            .unwrap()
+            .iter()
+            .zip(b.surface_pressure.as_ref().unwrap())
+        {
+            assert!(rel(x, y) < 1e-10);
+        }
+    }
+}
+
+#[test]
 fn two_hemispheres_sum_to_a_pulsating_sphere() {
     let prep = PreparedProblem::new(problem(), SolveOptions::default()).unwrap();
     let ex = hemisphere_excitations(&prep);
