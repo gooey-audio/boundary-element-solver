@@ -419,6 +419,52 @@ smoke test over loopback HTTP. No WebAssembly speed claim is implied.
 including the first coupled solve, and the memory used by the near-pair
 table on larger meshes.
 
+## 2026-12-21 · CUDA batch prototype and CPU control
+
+**Hypothesis.** Large meshes with sparse drives should benefit most from
+running regular matrix integration and pivoted LU on a GPU. Overlapping
+adaptive CPU integration with the regular CUDA kernel may hide some
+CPU work. Small candidates, dense drives and observation-heavy searches
+could see little benefit or regress. No GPU timings have been collected.
+
+**CPU control.** Compared `8ec48a7` to `a2ad246` with CUDA disabled,
+`disc1904`, stable rustc 1.100.1, locked release builds, no extra flags,
+two Rayon threads, shared Linux x86-64 VM reporting AMD EPYC 9554P. The
+lockfile adds only the optional CUDA dependency and its loader. Both
+captures in each pair use the same case fingerprint. The hostname is
+redacted in the archives. Other solver processes were active on this VM.
+
+- Discard the [initial three-trial comparison](modal-gpu/cpu-01/comparison.md)
+  for performance inference. Solve medians changed from 3,639 ms
+  (2,114–3,683) to 597 ms (579–608), including very large shifts in
+  untouched phases. See the [baseline](modal-gpu/cpu-01/before.json)
+  and [candidate](modal-gpu/cpu-01/after.json).
+- The [reverse-order repeat](modal-gpu/cpu-02/comparison.md) ran the
+  [candidate](modal-gpu/cpu-02/after.json) first, then the
+  [baseline](modal-gpu/cpu-02/before.json), each with one excluded warm-up
+  and nine trials. CPU solve medians were 598.4 ms (567.0–734.9) on the
+  baseline and 588.8 ms (542.3–643.7) on the candidate. LU rose 3.0%,
+  RHS rose 0.3% and assembly fell 0.7%, all with overlapping ranges.
+  Treat this as a smoke check. The shared VM cannot resolve a small
+  CPU regression or improvement here.
+
+**Verification.** All 56 default release workspace tests passed without
+reference changes. The new worker tests covered input errors, repeated
+complex drives and partial Modal output. The CPU worker ran all four
+known fixtures including the A520G2 proxy. NVIDIA NVRTC 12.8 compiled
+both kernels to PTX. A serial host harness executed the kernel bodies and
+compared every matrix entry to Rust for Off, X and XY symmetry, three
+wavenumbers, zero and nonzero coupling, and both storage precisions.
+This checks the formulas and packing. It leaves GPU launch, device math,
+cuSOLVER and the live Modal transport unverified.
+
+**Next experiment.** Follow [GPU.md](../GPU.md) on an A100. First verify
+the known fixtures, then compare representative search shards by panel
+count, active source fraction, frequency count and precision. Report
+accepted candidates per second and cost per accepted candidate including
+cold start, upload and output. Check ranking stability around the search
+cutoff against f64 CPU results.
+
 ## Experiments to run
 
 1. Measure the cost of batching short rules and evaluate ARM and WebAssembly separately.

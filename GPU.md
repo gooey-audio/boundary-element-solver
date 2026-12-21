@@ -85,8 +85,8 @@ final exit status. A startup failure can occur before any rows are written.
 - Every warm-up and trial checks complex field pressures, force, impedance,
   radiated power and any requested surface pressures. The error per value
   is `abs(cuda - cpu) / (1 + abs(cpu))` in the solver's SI units. The screen
-  rejects errors over `1e-8` for f64 or `1e-3` for f32. These are engineering
-  checks, not relative guarantees near acoustic nulls. Enable
+  rejects errors over `1e-8` for f64 or `1e-3` for f32. These engineering
+  checks give no relative guarantee near acoustic nulls. Enable
   `compute_surface_pressure` for deeper checks and separately validate the
   search objective and ranking before using f32.
 

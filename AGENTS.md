@@ -71,3 +71,15 @@ For preparation changes, also run
 and repeat with `setup-after.csv`. Trial 0 is a warm-up. Include setup
 plus the first solve per trial when reporting single-use latency. An
 explicit drive can activate additional static corrections on first use.
+
+## CUDA batch comparisons
+
+Follow [GPU.md](GPU.md) for the optional worker, host kernel checks and
+hardware tests. The standard `bench record` exercises CPU code even in a
+CUDA-enabled build. Use `gpu_batch verify --trials 3 < jobs.jsonl` on a
+CUDA host for paired CPU and GPU runs. Preserve inputs, raw output, git
+revision, build flags, driver, device model and thread count. Check for
+failed or missing rows before reporting throughput. Include separate
+whole-shard wall time for cloud costs. A Modal run uploads the binary and
+inputs and incurs charges. Local host tests do not establish GPU speed
+or correctness on hardware.
