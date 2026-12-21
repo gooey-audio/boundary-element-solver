@@ -156,6 +156,16 @@ dipole fields, convergence, discrete equation residuals, symmetry, multiple
 drives, ordered callbacks and a stored waveguide sweep. To time the solver on
 your hardware, run `cargo run --release --example bench -- both`.
 
+The benchmark, fixture generator and polar CSV export are Rust examples.
+Run `cargo run --release --locked --example bench -- record --help` or
+`cargo run --release --locked --example fixtures -- --help` for options.
+
+For repeatable before-and-after runs, follow the [benchmark workflow](AGENTS.md).
+See the [native hotspot report](PERFORMANCE.md) and [experiment log](benchmarks/FINDINGS.md)
+for results. The [known radiator fixtures](tests/data/known/README.md)
+include a bare driver, 12-inch square plywood baffle, Tritonia-S reconstruction
+and A520G2 proxy, with a polar CSV export for REW comparisons.
+
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE) for the solver. The [Tritonia-S adaptation](tests/data/known/README.md#design-provenance) has separate CC BY-NC-SA 4.0 terms.
