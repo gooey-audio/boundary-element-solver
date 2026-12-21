@@ -1,0 +1,93 @@
+{
+  "version": 1,
+  "trials": 3,
+  "environment": {
+    "cpu": "Intel(R) Xeon(R) Platinum 8259CL CPU @ 2.50GHz",
+    "flags": {},
+    "host": "benchmark-vm",
+    "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)\nbinary: rustc\ncommit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf\ncommit-date: 2026-11-25\nhost: x86_64-unknown-linux-gnu\nrelease: 1.100.1\nLLVM version: 23.1.5",
+    "system": "Linux 6.12.115 x86_64",
+    "threads": 2
+  },
+  "cases": [
+    "disc1904"
+  ],
+  "rows": [
+    {
+      "case": "disc1904",
+      "threads": "2",
+      "n": "1904",
+      "driven": "196",
+      "points": "100",
+      "precision": "F64",
+      "trial": "0",
+      "hz": "1000",
+      "setup_s": "0.825378918",
+      "assembly_s": "0.523157722",
+      "rhs_s": "0.082857535",
+      "lu_s": "0.227091448",
+      "solve_s": "0.00765973",
+      "field_s": "0.009298285",
+      "total_s": "0.854204087",
+      "input_hash": "081f21002f10d134"
+    },
+    {
+      "case": "disc1904",
+      "threads": "2",
+      "n": "1904",
+      "driven": "196",
+      "points": "100",
+      "precision": "F64",
+      "trial": "1",
+      "hz": "1000",
+      "setup_s": "0.839817299",
+      "assembly_s": "0.546560131",
+      "rhs_s": "0.057680869",
+      "lu_s": "0.266667147",
+      "solve_s": "0.007926427",
+      "field_s": "0.010489597",
+      "total_s": "0.893764311",
+      "input_hash": "081f21002f10d134"
+    },
+    {
+      "case": "disc1904",
+      "threads": "2",
+      "n": "1904",
+      "driven": "196",
+      "points": "100",
+      "precision": "F64",
+      "trial": "2",
+      "hz": "1000",
+      "setup_s": "0.792431645",
+      "assembly_s": "0.5248710129999999",
+      "rhs_s": "0.04746562",
+      "lu_s": "0.274815502",
+      "solve_s": "0.006798089",
+      "field_s": "0.009225376",
+      "total_s": "0.868033061",
+      "input_hash": "081f21002f10d134"
+    },
+    {
+      "case": "disc1904",
+      "threads": "2",
+      "n": "1904",
+      "driven": "196",
+      "points": "100",
+      "precision": "F64",
+      "trial": "3",
+      "hz": "1000",
+      "setup_s": "0.76616572",
+      "assembly_s": "0.536791088",
+      "rhs_s": "0.049161345",
+      "lu_s": "0.221456851",
+      "solve_s": "0.006563631",
+      "field_s": "0.008792139",
+      "total_s": "0.827409247",
+      "input_hash": "081f21002f10d134"
+    }
+  ],
+  "binary_sha256": "f7438afc1257f4260eadce47655376e60d9d0d9dc012643bec03dd459b88e99e",
+  "dirty": false,
+  "revision": "8932533bb400955ade1e5288a8cd83ecdad2ed44",
+  "utc": "2026-12-17T23:01:16.836011720Z"
+}
