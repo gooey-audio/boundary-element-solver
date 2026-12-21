@@ -203,6 +203,15 @@ enum Command {
         #[arg(long, default_value = "3")]
         trials: NonZeroUsize,
     },
+    /// Time validation, geometry and static corrections without solving.
+    Setup {
+        #[arg(long,value_parser=clap::builder::PossibleValuesParser::new(CASES))]
+        case: Option<String>,
+        #[arg(long, default_value = "2")]
+        threads: NonZeroUsize,
+        #[arg(long, default_value = "3")]
+        trials: NonZeroUsize,
+    },
     /// Compare separate and shared LU using two horn-bem builds.
     Lu {
         before: PathBuf,
@@ -241,6 +250,45 @@ fn main() -> Result<()> {
             trials,
         }) => {
             return capture::record(&path, case.as_deref(), threads.get(), trials.get());
+        }
+        Some(Command::Setup {
+            case,
+            threads,
+            trials,
+        }) => {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads.get())
+                .build_global()?;
+            let mut csv = csv::Writer::from_writer(std::io::stdout().lock());
+            csv.write_record([
+                "case",
+                "threads",
+                "trial",
+                "validation_s",
+                "geometry_s",
+                "corrections_s",
+                "setup_s",
+            ])?;
+            for &name in CASES {
+                if case.as_deref().is_some_and(|s| s != name) {
+                    continue;
+                }
+                let (problem, _, options) = workload(name);
+                for trial in 0..=trials.get() {
+                    let prep = PreparedProblem::new(problem.clone(), options)?;
+                    let t = prep.setup_timings();
+                    csv.serialize((
+                        name,
+                        threads,
+                        trial,
+                        t.validation_s,
+                        t.geometry_s,
+                        t.corrections_s,
+                        t.total_s,
+                    ))?;
+                }
+            }
+            return Ok(csv.flush()?);
         }
         Some(Command::Lu {
             before,

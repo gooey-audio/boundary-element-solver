@@ -65,3 +65,9 @@ both release `horn-bem` binaries. Use the [LU experiment](benchmarks/FINDINGS.md
 and `bench lu --help`. This comparison expects a separate-solve baseline
 and a shared-solve candidate. The standard single-drive suite does not
 exercise repeated velocity rows.
+
+For preparation changes, also run
+`cargo run --release --locked --example bench -- setup --threads 2 > "$run/setup-before.csv"`
+and repeat with `setup-after.csv`. Trial 0 is a warm-up. Include setup
+plus the first solve per trial when reporting single-use latency. An
+explicit drive can activate additional static corrections on first use.
