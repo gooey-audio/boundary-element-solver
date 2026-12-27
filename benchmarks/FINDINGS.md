@@ -465,6 +465,49 @@ accepted candidates per second and cost per accepted candidate including
 cold start, upload and output. Check ranking stability around the search
 cutoff against f64 CPU results.
 
+## 2026-12-27 · First A100 runs, WaveOpt Round OS
+
+**Question.** Does the CUDA backend run on real hardware, and is it faster
+on a large mesh? WaveOpt preset Round OS (WaveOpt `6e14622`), Full mesh,
+XY symmetry, f32, tag 2 driven at 1 m/s, 146 field points at 2 m. The
+Boundary Lab list has 41 frequencies, 200 Hz to 20 kHz.
+
+**Conditions.** Solver `16e36f7`, rustc 1.100.1, built on Modal in the
+`nvidia/cuda:12.8.1-devel-ubuntu24.04` image. NVIDIA A100-SXM4-40GB,
+driver 620.70.10, eight CPU cores and Rayon threads. The CPU model was not
+reported. Scale 0.2 CPU runs used separate containers with 16 cores and
+16 Rayon threads, one frequency each. Modal CLI 1.7.1 with
+`MODAL_IMAGE_BUILDER_VERSION=2025.06`, since the workspace default 2023.12
+is rejected by this client.
+
+| Mesh scale | Unknowns | Frequencies | CPU | A100 | Speedup |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 1,320 | 5 | 1.01 s (8 threads) | 0.28 s | 3.6× |
+| 0.5 | 5,086 | 3 | 7.90 s (8 threads) | 0.74 s | 10.6× |
+| 0.2 | 31,362 | 41 | about 5,400 s (16 threads, extrapolated) | 245.0 s, 262.1 s | about 21–22× |
+
+The first two rows are `verify --trials 1`, one measured pair after a
+warm-up. Scale 0.2 has two GPU sweeps without a warm-up, one through a
+temporary harness and one through `gpu_batch modal`. The CPU value
+multiplies the mean of three measured frequencies (123.8, 130.9 and
+140.5 s at 2 kHz, 200 Hz and 20 kHz) by 41 and adds preparation. See the
+[per-frequency timings](modal-gpu/round-os/scale-0.2.csv).
+
+**Phases at scale 0.2.** GPU LU took 4.6 s of about 5.9 s per frequency
+(harness run), against 103–111 s on the CPU. RHS (0.65 s) still runs on
+the CPU and now exceeds matrix assembly (0.45 s). The launcher took 358 s
+of wall time, including an 88 s first image build, upload and startup.
+
+**Verification.** `hardware_multi_drive` passed. Worst scaled errors were
+5.7e-6 and 1.3e-6 at scales 1 and 0.5. At scale 0.2 the three CPU
+frequencies agreed with CUDA to 8.4e-6 relative L2 in field pressure,
+0.002 dB at every field point and 3.9e-5 in source impedance. The other
+38 frequencies have no CPU reference.
+
+**Limits.** One design, few trials, f32 only and no full CPU sweep at scale
+0.2. This compares two backends on one mesh and says nothing about mesh
+convergence or measured hardware.
+
 ## Experiments to run
 
 1. Measure the cost of batching short rules and evaluate ARM and WebAssembly separately.

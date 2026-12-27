@@ -5,7 +5,10 @@ One process holds a CUDA context and compiles its kernels once. Each
 candidate gets a fresh mesh preparation. Frequencies run in order on one
 GPU. Split a large search into independent files to use multiple workers.
 
-**Hardware verification is pending.** Start with the comparison below on
+The [first A100 runs](benchmarks/FINDINGS.md#2026-12-27--first-a100-runs-waveopt-round-os)
+agreed with the CPU to 5.7e-6 worst scaled error in f32. Speedup grew from
+3.6× at 1,320 unknowns to an estimated 21× or more at 31,362. Other GPUs
+and f64 sweeps are unmeasured, so start with the comparison below on
 representative candidates. The CPU is still the default for the library,
 `horn-bem` and WebAssembly. A CUDA request fails if CUDA is unavailable.
 
@@ -28,6 +31,10 @@ in noninteractive mode with two local file mounts. CLI flags were checked
 with version 1.7.1. The commands below upload the executable and named
 input file to Modal and **incur GPU charges**. No registry push or deployed
 service is required.
+
+If Modal rejects the workspace's image builder version, set
+`MODAL_IMAGE_BUILDER_VERSION=2025.06` for the command. The first run pulls
+and builds the CUDA image, which took 88 s.
 
 ```sh
 "$worker" modal smoke.jsonl --gpu A100 --threads 4 --verify 3 > check.jsonl
