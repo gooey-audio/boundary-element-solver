@@ -1,7 +1,7 @@
 //! WebAssembly bindings for the acoustic solver. Use one solver per worker.
 
 use boundary_element_solver::io::JsonInput;
-use boundary_element_solver::{solve_frequency, PreparedProblem};
+use boundary_element_solver::{solve_frequency_in, PreparedProblem, Workspace};
 use wasm_bindgen::prelude::*;
 
 fn err(e: impl std::fmt::Display) -> JsValue {
@@ -10,10 +10,11 @@ fn err(e: impl std::fmt::Display) -> JsValue {
 
 /// A prepared problem: frequency-independent geometry built once, then
 /// solved one frequency per call so the caller can report progress and
-/// cancel between frequencies.
+/// cancel between frequencies. Holds its matrix storage until freed.
 #[wasm_bindgen]
 pub struct Solver {
     prep: PreparedProblem,
+    workspace: Workspace,
 }
 
 #[wasm_bindgen]
@@ -31,6 +32,7 @@ impl Solver {
         let (problem, _frequencies, options) = input.into_parts();
         Ok(Solver {
             prep: PreparedProblem::new(problem, options).map_err(err)?,
+            workspace: Workspace::default(),
         })
     }
 
@@ -40,8 +42,8 @@ impl Solver {
     }
 
     /// One frequency; the JSON object the CLI prints per line.
-    pub fn solve(&self, f_hz: f64) -> Result<String, JsValue> {
-        let r = solve_frequency(&self.prep, f_hz).map_err(err)?;
+    pub fn solve(&mut self, f_hz: f64) -> Result<String, JsValue> {
+        let r = solve_frequency_in(&self.prep, f_hz, &mut self.workspace).map_err(err)?;
         serde_json::to_string(&r).map_err(err)
     }
 }

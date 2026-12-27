@@ -108,7 +108,9 @@ try {
 The constructor ignores the CLI frequency list. Call `solve(hz)` once per
 frequency on the same instance. Use a Web Worker for larger solves so the UI
 stays responsive. Each matrix alone takes 8 N² bytes in f32 or 16 N² in f64
-for N triangles after symmetry reduction. Budget for scratch space and each
+for N triangles after symmetry reduction. An instance keeps its matrix
+for the next frequency until `free()`, and WebAssembly memory never shrinks:
+terminate the worker to return it. Budget for scratch space and each
 additional worker. The browser accepts fixed tag or element velocities.
 
 ### Build the web module from a Cargo dependency

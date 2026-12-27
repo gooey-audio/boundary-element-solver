@@ -364,3 +364,64 @@ fn volume_drive_accounts_for_images_and_shared_field_evaluation() {
         }
     }
 }
+
+/// A sphere whose second half mirrors the first in x, triangle by triangle.
+fn mirrored_sphere(n: usize) -> BemMesh {
+    let half = testing::restrict_to_symmetry(&testing::octasphere(0.1, n, 1), Symmetry::X);
+    let mut mesh = half.clone();
+    let image: Vec<u32> = half
+        .vertices
+        .iter()
+        .enumerate()
+        .map(|(i, v)| {
+            if v[0].abs() < 1e-12 {
+                return i as u32;
+            }
+            mesh.vertices.push([-v[0], v[1], v[2]]);
+            mesh.vertices.len() as u32 - 1
+        })
+        .collect();
+    for (t, tag) in half.triangles.iter().zip(&half.tags) {
+        mesh.triangles
+            .push([t[0], t[2], t[1]].map(|v| image[v as usize]));
+        mesh.tags.push(*tag);
+    }
+    mesh
+}
+
+#[test]
+fn a_reused_workspace_leaves_results_unchanged() {
+    let prepare = |n, precision| {
+        PreparedProblem::new(
+            Problem {
+                mesh: mirrored_sphere(n),
+                velocities: HashMap::from([(1, Complex64::new(1.0, 0.5))]),
+                element_velocities: None,
+                observation_points: vec![[0.0, 0.3, 1.0]],
+            },
+            SolveOptions {
+                precision,
+                compute_surface_pressure: true,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    };
+    // One workspace across sizes, precisions, X parity and frequencies.
+    let mut workspace = Workspace::default();
+    for precision in [Precision::F64, Precision::F32] {
+        let large = prepare(4, precision);
+        let parity = large.clone().with_x_parity().unwrap();
+        for prep in [&large, &prepare(3, precision), &parity, &large] {
+            for f in [300.0, 2000.0, 300.0] {
+                let fresh = solve_frequency(prep, f).unwrap();
+                let reused = solve_frequency_in(prep, f, &mut workspace).unwrap();
+                let (a, b) = (
+                    fresh.surface_pressure.unwrap(),
+                    reused.surface_pressure.unwrap(),
+                );
+                assert!(a.iter().zip(&b).all(|(&x, &y)| rel(x, y) < 1e-5));
+            }
+        }
+    }
+}
