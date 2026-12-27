@@ -10,6 +10,9 @@ pressure on each triangle. It supports mirror symmetry, f32 or f64 dense LU,
 and multiple excitations per factorization. Native builds use Rayon. Browser
 builds run on one thread per instance.
 
+For large searches, see the [experimental CUDA batch solver](GPU.md) for
+local and Modal runs, paired CPU checks and hardware limitations.
+
 ## Rust
 
 Add the library to your project.

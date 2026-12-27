@@ -27,6 +27,10 @@ jobs:
       - run: cargo clippy --workspace --locked --all-targets --release -- -D warnings
       - name: Native numerical and CLI tests
         run: cargo test --workspace --locked --release
+      - name: CUDA feature without a device
+        run: |
+          cargo clippy --locked --release --features cuda --all-targets -- -D warnings
+          cargo test --locked --release --features cuda --example gpu_batch
       - name: Install the wasm-bindgen CLI matching Cargo.lock
         run: |
           version=0.2.126

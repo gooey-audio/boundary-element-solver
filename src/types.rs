@@ -238,6 +238,9 @@ pub struct FrequencyResult {
 /// Errors returned by mesh validation and the solver.
 #[derive(Debug, thiserror::Error)]
 pub enum BemError {
+    #[cfg(all(feature = "cuda", not(target_arch = "wasm32")))]
+    #[error("CUDA: {0}")]
+    Cuda(String),
     #[error("mesh has no triangles")]
     EmptyMesh,
     #[error("tags length {tags} does not match triangle count {triangles}")]
