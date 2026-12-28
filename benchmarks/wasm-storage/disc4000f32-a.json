@@ -1,0 +1,93 @@
+{
+  "version": 1,
+  "trials": 3,
+  "environment": {
+    "cpu": "AMD EPYC 9554P 64-Core Processor",
+    "flags": {},
+    "host": "expressway-pancake",
+    "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)\nbinary: rustc\ncommit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf\ncommit-date: 2026-11-25\nhost: x86_64-unknown-linux-gnu\nrelease: 1.100.1\nLLVM version: 23.1.5",
+    "system": "Linux 7.0.0-1018-exe x86_64",
+    "threads": 2
+  },
+  "cases": [
+    "disc4000f32"
+  ],
+  "rows": [
+    {
+      "case": "disc4000f32",
+      "threads": "2",
+      "n": "4000",
+      "driven": "440",
+      "points": "100",
+      "precision": "F32",
+      "trial": "0",
+      "hz": "1000",
+      "setup_s": "0.192209312",
+      "assembly_s": "1.055961199",
+      "rhs_s": "0.125019344",
+      "lu_s": "0.851741601",
+      "solve_s": "0.012609559",
+      "field_s": "0.015840658",
+      "total_s": "2.0705861309999998",
+      "input_hash": "e382d4deb846b939"
+    },
+    {
+      "case": "disc4000f32",
+      "threads": "2",
+      "n": "4000",
+      "driven": "440",
+      "points": "100",
+      "precision": "F32",
+      "trial": "1",
+      "hz": "1000",
+      "setup_s": "0.235497595",
+      "assembly_s": "1.231141007",
+      "rhs_s": "0.133626222",
+      "lu_s": "0.873189646",
+      "solve_s": "0.009746611",
+      "field_s": "0.014522075",
+      "total_s": "2.269797813",
+      "input_hash": "e382d4deb846b939"
+    },
+    {
+      "case": "disc4000f32",
+      "threads": "2",
+      "n": "4000",
+      "driven": "440",
+      "points": "100",
+      "precision": "F32",
+      "trial": "2",
+      "hz": "1000",
+      "setup_s": "0.17889483",
+      "assembly_s": "1.05625038",
+      "rhs_s": "0.13656628",
+      "lu_s": "0.830841717",
+      "solve_s": "0.00982451",
+      "field_s": "0.015853758",
+      "total_s": "2.057727801",
+      "input_hash": "e382d4deb846b939"
+    },
+    {
+      "case": "disc4000f32",
+      "threads": "2",
+      "n": "4000",
+      "driven": "440",
+      "points": "100",
+      "precision": "F32",
+      "trial": "3",
+      "hz": "1000",
+      "setup_s": "0.207605059",
+      "assembly_s": "1.2246669380000001",
+      "rhs_s": "0.132425807",
+      "lu_s": "0.951799099",
+      "solve_s": "0.012882419",
+      "field_s": "0.017392393",
+      "total_s": "2.3501057",
+      "input_hash": "e382d4deb846b939"
+    }
+  ],
+  "binary_sha256": "a597ffbf26fdfbedd5bddac2f4d86ac23306091bb3fabd9c1b4451f26edbf3c0",
+  "dirty": false,
+  "revision": "041e3fe10b86bfb459cff178f13828abbfd47b35",
+  "utc": "2026-12-27T23:24:51.922355893Z"
+}

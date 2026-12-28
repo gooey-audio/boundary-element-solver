@@ -508,6 +508,39 @@ frequencies agreed with CUDA to 8.4e-6 relative L2 in field pressure,
 0.2. This compares two backends on one mesh and says nothing about mesh
 convergence or measured hardware.
 
+## 2026-12-27 · Reusing matrix storage in WebAssembly
+
+**Hypothesis.** WebAssembly memory never shrinks. Each solve freed its
+matrix, small later allocations split the hole, and the next matrix of the
+same size then needed fresh memory. Keeping one buffer per `Solver` should
+hold a sweep at the size of its first solve.
+
+**Method.** Baseline `8ec48a7`, candidate the matrix storage commit on
+`f2819ac`; the commits between them only add the optional CUDA path. Node
+22.16, f32, XY symmetry, one instance per row group. The meshes are the
+WaveOpt preset "Tritonia-like · tuned" on its Full tier at mesh scales 1,
+0.7 and 0.5. [Heap after each solve](wasm-storage/heap.csv), in MB:
+
+| Unknowns | Matrix | Before, first / last | After, first / last |
+|---:|---:|---:|---:|
+| 1508 | 18 | 40 / 58 | 40 / 43 |
+| 2978 | 71 | 104 / 175 | 104 / 107 |
+| 5876 | 276 | 331 / 331 | 331 / 331 |
+
+The baseline grew by a whole matrix in the first two sweeps, and only once.
+The largest mesh ran three frequencies and grew in neither build, so it does
+not show a gain; when the hole gets split depends on the sweep.
+
+**Native.** Existing entry points still allocate per solve. Paired
+[captures](wasm-storage) of `sphere2000` and `disc4000f32` in ABBA order
+moved between -45% and +1% in total time, with the sign and size following
+other load on the VM (load average 3 to 4 on two cores). Read this as no
+measurable change, not as a speedup.
+
+**Checks.** All workspace tests passed with unchanged references. New tests
+reuse one workspace across sizes, precisions and X parity, and assert that a
+web sweep does not grow by most of a matrix. The latter fails on `8ec48a7`.
+
 ## Experiments to run
 
 1. Measure the cost of batching short rules and evaluate ARM and WebAssembly separately.

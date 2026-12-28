@@ -421,6 +421,7 @@ fn check_options(o: &SolveOptions) -> Result<(), BemError> {
 trait Scalar: faer::traits::ComplexField + Copy + Send + Sync + 'static {
     fn from_c64(c: C) -> Self;
     fn to_c64(self) -> C;
+    fn blocks(workspace: &mut Workspace) -> &mut Blocks<Self>;
 }
 impl Scalar for C {
     #[inline(always)]
@@ -430,6 +431,9 @@ impl Scalar for C {
     #[inline(always)]
     fn to_c64(self) -> C {
         self
+    }
+    fn blocks(workspace: &mut Workspace) -> &mut Blocks<Self> {
+        &mut workspace.c64
     }
 }
 impl Scalar for Complex32 {
@@ -441,6 +445,45 @@ impl Scalar for Complex32 {
     fn to_c64(self) -> C {
         C::new(self.re as f64, self.im as f64)
     }
+    fn blocks(workspace: &mut Workspace) -> &mut Blocks<Self> {
+        &mut workspace.c32
+    }
+}
+
+/// Dense matrix storage kept from one solve to the next.
+///
+/// WebAssembly memory never shrinks, and a freed matrix leaves a hole that
+/// small later allocations split, so the next matrix of the same size can
+/// need fresh memory. Reuse one workspace per thread across a sweep with
+/// [`solve_frequency_in`]. It holds the last matrix until dropped.
+#[derive(Default)]
+pub struct Workspace {
+    c32: Blocks<Complex32>,
+    c64: Blocks<C>,
+}
+
+/// One dense matrix, or the even and odd blocks of an X-parity solve.
+type Blocks<T> = [Vec<T>; 2];
+
+/// `old` if it has the right size, else zeroed storage. The contents are
+/// unspecified: assembly writes every entry.
+fn matrix_storage<T: Scalar>(old: Vec<T>, len: usize) -> Vec<T> {
+    if old.len() == len {
+        return old;
+    }
+    drop(old); // before allocating, so both never exist together
+    vec![T::from_c64(C::default()); len]
+}
+
+/// [`solve_frequency`] with matrix storage reused through `workspace`.
+pub fn solve_frequency_in(
+    prep: &PreparedProblem,
+    f_hz: f64,
+    workspace: &mut Workspace,
+) -> Result<FrequencyResult, BemError> {
+    let excitation = [prep.element_velocity.as_slice()];
+    let mut r = solve_impl_multi(prep, f_hz, &excitation, default_par(), workspace)?;
+    Ok(r.remove(0))
 }
 
 /// Solve one frequency with the Neumann data from the problem's velocities.
@@ -472,7 +515,13 @@ fn solve_impl(
     element_velocities: &[C],
     lu_par: faer::Par,
 ) -> Result<FrequencyResult, BemError> {
-    let mut r = solve_impl_multi(prep, f_hz, &[element_velocities], lu_par)?;
+    let mut r = solve_impl_multi(
+        prep,
+        f_hz,
+        &[element_velocities],
+        lu_par,
+        &mut Workspace::default(),
+    )?;
     Ok(r.remove(0))
 }
 
@@ -491,7 +540,7 @@ pub fn solve_frequency_multi(
     excitations: &[Vec<C>],
 ) -> Result<Vec<FrequencyResult>, BemError> {
     let ex: Vec<&[C]> = excitations.iter().map(|e| e.as_slice()).collect();
-    solve_impl_multi(prep, f_hz, &ex, default_par())
+    solve_impl_multi(prep, f_hz, &ex, default_par(), &mut Workspace::default())
 }
 
 fn solve_impl_multi(
@@ -499,11 +548,14 @@ fn solve_impl_multi(
     f_hz: f64,
     excitations: &[&[C]],
     lu_par: faer::Par,
+    workspace: &mut Workspace,
 ) -> Result<Vec<FrequencyResult>, BemError> {
     solve_with(prep, f_hz, excitations, |k, alpha, qs, osc, shared| {
         Ok(match prep.options.precision {
-            Precision::F64 => solve_typed::<C>(prep, k, alpha, qs, osc, lu_par, shared),
-            Precision::F32 => solve_typed::<Complex32>(prep, k, alpha, qs, osc, lu_par, shared),
+            Precision::F64 => solve_typed::<C>(prep, k, alpha, qs, osc, lu_par, shared, workspace),
+            Precision::F32 => {
+                solve_typed::<Complex32>(prep, k, alpha, qs, osc, lu_par, shared, workspace)
+            }
         })
     })
 }
@@ -674,7 +726,7 @@ pub fn solve_sweep_multi<F: FnMut(&[FrequencyResult])>(
     sweep_with(
         prep,
         frequencies,
-        |f, par| solve_impl_multi(prep, f, &ex, par),
+        |f, par| solve_impl_multi(prep, f, &ex, par, &mut Workspace::default()),
         |r| callback(r),
     )
 }
@@ -734,7 +786,7 @@ pub fn solve_sweep_multi_planned<F: FnMut(&[FrequencyResult])>(
 ) -> Result<Vec<Vec<FrequencyResult>>, BemError> {
     let ex: Vec<&[C]> = excitations.iter().map(|e| e.as_slice()).collect();
     let par = lu_par(plan.lu_threads);
-    let solve = |f: f64| solve_impl_multi(prep, f, &ex, par);
+    let solve = |f: f64| solve_impl_multi(prep, f, &ex, par, &mut Workspace::default());
     let mut out = Vec::with_capacity(frequencies.len());
     if plan.concurrency <= 1 || frequencies.len() <= 1 || cfg!(target_arch = "wasm32") {
         for &f in frequencies {
@@ -907,7 +959,7 @@ const PARALLEL_SWEEP_MEMORY: usize = 2 << 30;
 /// Assemble and factorise each block once, then solve every right-hand side.
 /// Returns the surface pressures per excitation and, per excitation,
 /// (rhs seconds, substitution seconds).
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn solve_typed<T: Scalar>(
     prep: &PreparedProblem,
     k: f64,
@@ -916,6 +968,7 @@ fn solve_typed<T: Scalar>(
     osc: &[Vec<(V3, f64)>],
     lu_par: faer::Par,
     timings: &mut Timings,
+    workspace: &mut Workspace,
 ) -> (Vec<Vec<C>>, Vec<(f64, f64)>) {
     let n = prep.num_unknowns();
     let m = qs.len();
@@ -923,15 +976,16 @@ fn solve_typed<T: Scalar>(
     let rows = if prep.x_parity { n / 2 } else { n };
     let mut odd_b = Vec::with_capacity((n - rows) * m);
     let mut rhs_s = Vec::with_capacity(m);
+    let store = std::mem::take(T::blocks(workspace));
     // Only fuse when every excitation needs every source. Sparse drives
     // can skip most RHS pairs, and parity only assembles half the columns.
     let (mut a, mut odd, mut b) = if !prep.x_parity && qs.iter().flatten().all(|v| v.norm() > 0.0) {
-        let (a, b) = assemble_fully_driven::<T>(prep, k, alpha, qs, osc);
+        let (a, b) = assemble_fully_driven::<T>(prep, k, alpha, qs, osc, store);
         timings.assembly_s = t.elapsed().as_secs_f64();
         rhs_s.resize(m, 0.0);
         (a, Vec::new(), b)
     } else {
-        let (a, odd) = assemble_matrices::<T>(prep, k, alpha, osc);
+        let (a, odd) = assemble_matrices::<T>(prep, k, alpha, osc, store);
         timings.assembly_s = t.elapsed().as_secs_f64();
         let mut b = Vec::with_capacity(rows * m);
         for q in qs {
@@ -955,6 +1009,7 @@ fn solve_typed<T: Scalar>(
         lu_s += lu;
         solve_s += solve;
     }
+    *T::blocks(workspace) = [a, odd];
     timings.lu_s = lu_s;
     let per = rhs_s.into_iter().map(|r| (r, solve_s / m as f64)).collect();
     let ps = b
@@ -984,11 +1039,13 @@ fn assemble_fully_driven<T: Scalar>(
     alpha: C,
     qs: &[Vec<C>],
     osc: &[Vec<(V3, f64)>],
+    [store, store_odd]: Blocks<T>,
 ) -> (Vec<T>, Vec<T>) {
     let n = prep.num_unknowns();
     let m = qs.len();
     let q = &prep.options.quadrature;
-    let mut a = vec![T::from_c64(C::default()); n * n];
+    drop(store_odd);
+    let mut a = matrix_storage(store, n * n);
     let mut b = vec![T::from_c64(C::default()); n * m];
     // Collect only row views. This works with faer's non-threaded Wasm
     // build too, and avoids a separate dense array of RHS operators.
@@ -1069,11 +1126,13 @@ fn assemble_matrices<T: Scalar>(
     k: f64,
     alpha: C,
     osc: &[Vec<(V3, f64)>],
+    [store, store_odd]: Blocks<T>,
 ) -> (Vec<T>, Vec<T>) {
     let n = prep.num_unknowns();
     let column = |j| matrix_column(prep, k, alpha, osc, j);
     if !prep.x_parity {
-        let mut full = vec![T::from_c64(C::default()); n * n];
+        drop(store_odd);
+        let mut full = matrix_storage(store, n * n);
         full.par_chunks_mut(n).enumerate().for_each(|(j, col)| {
             let entry = column(j);
             for (i, out) in col.iter_mut().enumerate() {
@@ -1087,8 +1146,8 @@ fn assemble_matrices<T: Scalar>(
     // suffices for both blocks. Keep the full RHS (including averaged K'
     // corrections) to preserve independent complex boundary conditions.
     let half = n / 2;
-    let mut even = vec![T::from_c64(C::default()); half * half];
-    let mut odd = even.clone();
+    let mut even = matrix_storage(store, half * half);
+    let mut odd = matrix_storage(store_odd, half * half);
     even.par_chunks_mut(half)
         .zip(odd.par_chunks_mut(half))
         .enumerate()
@@ -1452,13 +1511,22 @@ mod tests {
                     .iter()
                     .map(|el| oscillatory_rule(el, k, &prep.options.quadrature))
                     .collect();
-                let (a, b) = assemble_fully_driven::<C>(&prep, k, alpha, &qs, &osc);
-                let (reference, _) = assemble_matrices::<C>(&prep, k, alpha, &osc);
+                let (a, b) =
+                    assemble_fully_driven::<C>(&prep, k, alpha, &qs, &osc, Default::default());
+                let (reference, _) =
+                    assemble_matrices::<C>(&prep, k, alpha, &osc, Default::default());
                 assert_eq!(a, reference);
                 for (col, qn) in b.chunks_exact(n).zip(&qs) {
                     assert_eq!(col, assemble_rhs(&prep, k, alpha, qn, &osc));
                 }
-                let (a32, b32) = assemble_fully_driven::<Complex32>(&prep, k, alpha, &qs, &osc);
+                let (a32, b32) = assemble_fully_driven::<Complex32>(
+                    &prep,
+                    k,
+                    alpha,
+                    &qs,
+                    &osc,
+                    Default::default(),
+                );
                 assert!(a32.into_iter().eq(a.into_iter().map(Complex32::from_c64)));
                 assert!(b32.into_iter().eq(b.into_iter().map(Complex32::from_c64)));
             }

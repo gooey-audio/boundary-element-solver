@@ -76,3 +76,23 @@ test("bad inputs throw useful errors across the JS boundary", () => {
     mesh: { vertices: [], triangles: [], tags: [] },
   })), /no triangles/);
 });
+
+test("a sweep reuses its matrix instead of growing memory", async () => {
+  // A fresh instance: earlier tests leave free space that would hide growth.
+  const web = await import("../pkg/boundary_element_solver.js?memory");
+  const { memory } = await web.default({
+    module_or_path: readFileSync(new URL("../pkg/boundary_element_solver_bg.wasm", import.meta.url)),
+  });
+  const solver = new web.Solver(JSON.stringify({
+    ...problem, options: { ...problem.options, precision: "f64" },
+  }));
+  try {
+    solver.solve(1000);
+    const first = memory.buffer.byteLength;
+    for (let f = 400; f <= 4000; f += 400) solver.solve(f);
+    const matrix = 16 * solver.unknowns ** 2;
+    assert.ok(memory.buffer.byteLength - first < matrix / 2, "memory grew by most of a matrix");
+  } finally {
+    solver.free();
+  }
+});

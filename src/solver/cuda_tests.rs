@@ -102,7 +102,7 @@ fn host_kernel_matches_rust_assembly() {
             drop(input);
             let out = child.wait_with_output().unwrap();
             assert!(out.status.success());
-            let expected = assemble_matrices::<C>(&prep, k, alpha, &osc).0;
+            let expected = assemble_matrices::<C>(&prep, k, alpha, &osc, Default::default()).0;
             assert_eq!(out.stdout.len(), n * n * 24);
             let (double, single) = out.stdout.split_at(n * n * 16);
             for (i, v) in expected.iter().flat_map(|v| [v.re, v.im]).enumerate() {
