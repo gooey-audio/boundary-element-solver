@@ -12,6 +12,7 @@ use web_time::Instant;
 
 #[cfg(all(feature = "cuda", not(target_arch = "wasm32")))]
 pub(crate) mod cuda;
+mod lu;
 
 /// Wall-clock seconds spent preparing a problem, independent of frequency.
 #[derive(Clone, Copy, Debug)]
@@ -422,6 +423,8 @@ trait Scalar: faer::traits::ComplexField + Copy + Send + Sync + 'static {
     fn from_c64(c: C) -> Self;
     fn to_c64(self) -> C;
     fn blocks(workspace: &mut Workspace) -> &mut Blocks<Self>;
+    #[cfg(target_arch = "wasm32")]
+    fn lu_solve_in_place(a: &mut [Self], n: usize, b: &mut [Self]) -> (f64, f64);
 }
 impl Scalar for C {
     #[inline(always)]
@@ -435,6 +438,10 @@ impl Scalar for C {
     fn blocks(workspace: &mut Workspace) -> &mut Blocks<Self> {
         &mut workspace.c64
     }
+    #[cfg(target_arch = "wasm32")]
+    fn lu_solve_in_place(a: &mut [Self], n: usize, b: &mut [Self]) -> (f64, f64) {
+        lu::solve_in_place(a, n, b)
+    }
 }
 impl Scalar for Complex32 {
     #[inline(always)]
@@ -447,6 +454,10 @@ impl Scalar for Complex32 {
     }
     fn blocks(workspace: &mut Workspace) -> &mut Blocks<Self> {
         &mut workspace.c32
+    }
+    #[cfg(target_arch = "wasm32")]
+    fn lu_solve_in_place(a: &mut [Self], n: usize, b: &mut [Self]) -> (f64, f64) {
+        lu::solve_in_place(a, n, b)
     }
 }
 
@@ -1324,6 +1335,7 @@ fn evaluate_field(
 /// In-place partial-pivoting LU (faer) followed by a solve for the `m`
 /// right-hand sides in `b` (column-major, `n × m`).
 /// Returns (lu seconds, solve seconds).
+#[cfg(not(target_arch = "wasm32"))]
 fn lu_solve_in_place<T: Scalar>(
     a: &mut [T],
     n: usize,
@@ -1365,6 +1377,18 @@ fn lu_solve_in_place<T: Scalar>(
         MemStack::new(&mut buf2),
     );
     (lu_s, t.elapsed().as_secs_f64())
+}
+
+/// The same through [`lu`], whose products use WebAssembly SIMD.
+#[cfg(target_arch = "wasm32")]
+fn lu_solve_in_place<T: Scalar>(
+    a: &mut [T],
+    n: usize,
+    b: &mut [T],
+    _m: usize,
+    _par: faer::Par,
+) -> (f64, f64) {
+    T::lu_solve_in_place(a, n, b)
 }
 
 /// Low-level access to the discrete boundary operators for diagnostics and

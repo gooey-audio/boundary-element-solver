@@ -541,6 +541,47 @@ measurable change, not as a speedup.
 reuse one workspace across sizes, precisions and X parity, and assert that a
 web sweep does not grow by most of a matrix. The latter fails on `8ec48a7`.
 
+## 2026-12-28 · LU through the real SIMD kernel in WebAssembly
+
+**Hypothesis.** faer hands its LU updates to `gemm`, which on wasm32 has SIMD
+kernels for real f32 and f64 but only a scalar one for complex numbers. In
+one module, a 768×768 product ran at 26 to 39 GFLOP/s in f32 and about 8 in
+complex f32. A complex product over interleaved storage is a real product of
+twice the size, so routing it to the real kernel should cut LU time by 3 to 4
+times. Compiling the whole module with `+simd128` alone barely changed LU.
+
+**Method.** Baseline is the matrix storage commit this one is stacked on.
+The candidate replaces faer's LU on wasm32 with a recursive partial-pivoting
+LU (`src/solver/lu.rs`) and enables gemm's `wasm-simd128-enable` feature.
+Native builds still use faer. Node 22.16, f32, XY symmetry, the meshes of the
+previous entry plus mesh scale 0.35. Two-core EPYC 9554P VM shared with other
+work: load average 3 to 5.5 for the three smaller meshes, falling to 1 by the
+end of the 11,840 runs. [All solves](wasm-lu/solves.csv). LU seconds, median
+[min, max] over solves, and whole solves at 2 kHz:
+
+| Unknowns | Solves | LU before | LU after | Speedup | 2 kHz before | 2 kHz after |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1508 | 6 / 6 | 1.22 [0.86, 1.38] | 0.40 [0.31, 0.76] | 3.1× | 2.99 | 1.98 |
+| 2978 | 6 / 6 | 10.8 [9.7, 11.5] | 2.83 [2.34, 2.94] | 3.8× | 15.6 | 7.99 |
+| 5876 | 2 / 3 | 55.8 [48.6, 63.0] | 12.1 [12.1, 12.2] | 4.6× | 80.0 | 22.8 |
+| 11840 | 1 / 2 | 400 | 108 [105, 112] | 3.7× | 442 | 155 |
+
+The two largest meshes have too few solves, under changing load, for a precise
+ratio. At 20 kHz assembly dominates, so whole solves gain less: 35 to 28 s at
+2,978 unknowns and nothing measurable at 1,508.
+
+**Memory.** LU scratch grows linearly with the mesh and adds 8, 13, 29 and
+66 MB to the heap at the four sizes, 5% of the total at the largest.
+
+**Block sizes.** Panels of 64, 128 and 256 columns and base cases of 8, 16 and
+32 were within the noise of each other at 2,978 unknowns.
+
+**Checks.** On-axis pressures differ from the baseline by at most 4e-7
+relative. New native tests check residuals in f32 and f64 around the block
+boundaries, pivoting past a zero diagonal and singular input. The web package
+matches native faer within the existing tolerances. The shipped module already
+contained 128-bit SIMD functions, so browser requirements do not change.
+
 ## Experiments to run
 
 1. Measure the cost of batching short rules and evaluate ARM and WebAssembly separately.
