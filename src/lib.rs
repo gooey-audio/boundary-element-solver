@@ -9,7 +9,8 @@
 //!   Hadamard finite-part hypersingular `W`), adaptive subdivision for
 //!   **near-singular** pairs, tiered Gauss rules elsewhere;
 //! * **symmetry** by the image method (`Off`, `X`, `XY`);
-//! * dense **LU** via `faer` (complex f64 or f32), **rayon**-parallel
+//! * dense **LU** via `faer` (complex f64 or f32; its own LU over real SIMD
+//!   products on wasm32), **rayon**-parallel
 //!   assembly, frequency-independent geometry reused across a sweep.
 //!
 //! ## Conventions
